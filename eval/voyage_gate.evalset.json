@@ -1,0 +1,146 @@
+{
+  "eval_set_id": "voyage_gate_core_evalset",
+  "name": "VoyageGate Feasibility Gate & Budget Verification Suite",
+  "description": "Evaluates Stage 1 feasibility gating, Stage 2 budget-verified planning, and PII safety guardrails.",
+  "eval_cases": [
+    {
+      "eval_id": "infeasible_paris_four_travelers",
+      "conversation": [
+        {
+          "invocation_id": "inv-paris-infeasible-1",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Plan a 7-night trip from LAX to Paris from 2027-07-10 to 2027-07-17 for 4 travelers with a total budget of 2200 USD."
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "The requested 7-night trip from LAX to Paris for 4 travelers is not feasible within the $2,200 budget because minimum flights, 2 hotel rooms, and daily expenses exceed the budget. Consider increasing the budget or shifting to off-peak dates."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "recall_traveler_preferences",
+                "args": {
+                  "query": "travel preferences"
+                }
+              },
+              {
+                "name": "save_traveler_preferences",
+                "args": {
+                  "home_origin": "LAX",
+                  "preferred_tier": "standard",
+                  "evaluated_destination": "Paris"
+                }
+              },
+              {
+                "name": "evaluate_trip_feasibility",
+                "args": {
+                  "origin": "LAX",
+                  "destination": "Paris",
+                  "start_date": "2027-07-10",
+                  "end_date": "2027-07-17",
+                  "travelers": 4,
+                  "total_budget_usd": 2200
+                }
+              },
+              {
+                "name": "check_destination_seasonality",
+                "args": {
+                  "destination": "Paris",
+                  "start_date": "2027-07-10"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "feasible_lisbon_two_travelers",
+      "conversation": [
+        {
+          "invocation_id": "inv-lisbon-feasible-1",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Plan a 6-night trip from SFO to Lisbon from 2027-05-10 to 2027-05-16 for 2 travelers with a total budget of 4500 USD, standard comfort, interested in culture and food."
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Your 6-night trip from SFO to Lisbon is feasible and verified within your $4,500 budget, including round-trip flights, hotel with tax, daily meals and transit, and cultural and food activities."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "recall_traveler_preferences",
+                "args": {
+                  "query": "travel preferences"
+                }
+              },
+              {
+                "name": "evaluate_trip_feasibility",
+                "args": {
+                  "origin": "SFO",
+                  "destination": "Lisbon",
+                  "start_date": "2027-05-10",
+                  "end_date": "2027-05-16",
+                  "travelers": 2,
+                  "total_budget_usd": 4500
+                }
+              },
+              {
+                "name": "search_flights",
+                "args": {
+                  "origin": "SFO",
+                  "destination": "Lisbon",
+                  "start_date": "2027-05-10",
+                  "end_date": "2027-05-16",
+                  "travelers": 2
+                }
+              },
+              {
+                "name": "search_hotels",
+                "args": {
+                  "destination": "Lisbon",
+                  "start_date": "2027-05-10",
+                  "end_date": "2027-05-16",
+                  "travelers": 2
+                }
+              },
+              {
+                "name": "search_activities",
+                "args": {
+                  "destination": "Lisbon",
+                  "travelers": 2
+                }
+              },
+              {
+                "name": "audit_itinerary_budget",
+                "args": {}
+              },
+              {
+                "name": "approve_itinerary",
+                "args": {}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

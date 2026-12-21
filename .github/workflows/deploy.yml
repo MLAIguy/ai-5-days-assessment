@@ -1,0 +1,65 @@
+name: Deploy to Google Cloud
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_target:
+        description: "Target runtime (agent_runtime or cloud_run)"
+        required: true
+        default: "agent_runtime"
+        type: choice
+        options:
+          - agent_runtime
+          - cloud_run
+      region:
+        description: "GCP deployment region"
+        required: true
+        default: "us-central1"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Pre-Deploy Model Gate & Deploy via agents-cli
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Install uv & dependencies
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync project dependencies
+        run: uv sync --frozen --extra dev --extra deploy
+
+      - name: Run pre-deploy live Gemini model availability smoke test
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
+          GOOGLE_CLOUD_LOCATION: global
+          GOOGLE_GENAI_USE_VERTEXAI: "TRUE"
+          GOOGLE_GENAI_USE_ENTERPRISE: "true"
+        run: uv run pytest -m integration -v
+
+      - name: Deploy with agents-cli
+        env:
+          DO_NOT_TRACK: "1"
+        run: |
+          uv run agents-cli deploy \
+            --deployment-target "${{ inputs.deployment_target }}" \
+            --project "${{ secrets.GCP_PROJECT_ID }}" \
+            --region "${{ inputs.region }}" \
+            --no-confirm-project

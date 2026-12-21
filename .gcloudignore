@@ -1,0 +1,8 @@
+#!include:.gitignore
+
+.git
+.gitignore
+.gcloudignore
+/extensions/
+/.agents-cli-original/
+/tests/

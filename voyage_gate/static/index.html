@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoyageGate — Feasibility-First AI Travel Planner</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">VG</div>
+      <div>
+        <h1>VoyageGate</h1>
+        <p class="subtitle">Feasibility-First Multi-Agent Travel Planner · Google ADK</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="engine-badge" class="status-pill status-loading">Checking engine…</span>
+      <a href="/dev-ui" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">ADK Dev UI ↗</a>
+      <button id="new-session-btn" type="button" class="btn btn-outline btn-sm">New Session</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Column: Trip Specification Form -->
+    <section class="panel panel-form" aria-label="Trip Specifications">
+      <div class="panel-header">
+        <h2>Trip Specifications</h2>
+        <span id="nights-pill" class="pill">6 nights</span>
+      </div>
+
+      <div class="presets-box">
+        <span class="presets-label">Quick Demo Scenarios</span>
+        <div class="preset-grid">
+          <button type="button" class="preset-btn" data-preset="feasible_lisbon">
+            <span class="dot dot-green"></span>
+            Feasible Lisbon · $4,500
+          </button>
+          <button type="button" class="preset-btn" data-preset="tight_tokyo">
+            <span class="dot dot-amber"></span>
+            Tight Tokyo · $3,900
+          </button>
+          <button type="button" class="preset-btn" data-preset="infeasible_paris">
+            <span class="dot dot-red"></span>
+            Infeasible Paris (4 ppl · $2,200)
+          </button>
+        </div>
+      </div>
+
+      <form id="trip-form" autocomplete="off">
+        <div class="field-row">
+          <div class="field">
+            <label for="origin">Origin</label>
+            <input id="origin" name="origin" list="origins-list" value="SFO" placeholder="e.g. SFO, JFK, Seattle" required />
+            <datalist id="origins-list"></datalist>
+          </div>
+          <div class="field">
+            <label for="destination">Destination</label>
+            <input id="destination" name="destination" list="destinations-list" value="Lisbon" placeholder="e.g. Lisbon, Tokyo, Paris" required />
+            <datalist id="destinations-list"></datalist>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="start_date">Departure Date</label>
+            <input id="start_date" name="start_date" type="date" value="2027-05-10" required />
+          </div>
+          <div class="field">
+            <label for="end_date">Return Date</label>
+            <input id="end_date" name="end_date" type="date" value="2027-05-16" required />
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="travelers">Travelers</label>
+            <input id="travelers" name="travelers" type="number" min="1" max="20" value="2" required />
+          </div>
+          <div class="field">
+            <label for="total_budget_usd">Total Group Budget (USD)</label>
+            <input id="total_budget_usd" name="total_budget_usd" type="number" min="50" step="50" value="4500" required />
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Preferred Comfort Tier</label>
+          <div class="segmented" id="tier-selector" role="radiogroup" aria-label="Comfort Tier">
+            <button type="button" class="seg-btn" data-tier="budget">Budget</button>
+            <button type="button" class="seg-btn active" data-tier="standard">Standard</button>
+            <button type="button" class="seg-btn" data-tier="luxury">Luxury</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Activity Interests</label>
+          <div class="chip-group" id="interests-group">
+            <button type="button" class="chip active" data-interest="culture">Culture</button>
+            <button type="button" class="chip active" data-interest="food">Food</button>
+            <button type="button" class="chip" data-interest="nature">Nature</button>
+            <button type="button" class="chip" data-interest="relaxation">Relaxation</button>
+            <button type="button" class="chip" data-interest="nightlife">Nightlife</button>
+            <button type="button" class="chip" data-interest="family">Family</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="notes">Optional Constraints / Notes</label>
+          <input id="notes" name="notes" type="text" placeholder="e.g. Vegetarian friendly, avoid overnight layovers" />
+        </div>
+
+        <button id="submit-btn" type="submit" class="btn btn-primary btn-block">
+          Evaluate Feasibility &amp; Build Plan
+        </button>
+      </form>
+
+      <div id="memory-card" class="memory-card hidden">
+        <div class="memory-title">Saved Traveler Memory (<code>user:*</code>)</div>
+        <div id="memory-content" class="memory-body"></div>
+      </div>
+    </section>
+
+    <!-- Center Column: Feasibility Verdict & Verified Itinerary Canvas -->
+    <section class="panel panel-canvas" aria-label="Evaluation and Itinerary Results">
+      <div id="empty-state" class="empty-state">
+        <div class="empty-icon">🧭</div>
+        <h2>Two-Stage Verified Travel Planning</h2>
+        <p>
+          Submit your trip specs on the left (or pick a 1-click demo preset) to run the multi-agent ADK pipeline:
+        </p>
+        <div class="pipeline-preview">
+          <div class="pipe-step">
+            <strong>1. Intake &amp; Memory</strong>
+            <span>Normalizes specs &amp; recalls saved traveler preferences</span>
+          </div>
+          <div class="pipe-arrow">→</div>
+          <div class="pipe-step">
+            <strong>2. Hard Feasibility Gate</strong>
+            <span>Verifies flights + multi-room hotels + daily costs &amp; transit time</span>
+          </div>
+          <div class="pipe-arrow">→</div>
+          <div class="pipe-step">
+            <strong>3. Parallel Scouts &amp; Audit Loop</strong>
+            <span>Scouts options &amp; loops until total cost is verified ≤ budget</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="loading-state" class="loading-state hidden">
+        <div class="spinner"></div>
+        <h3 id="loading-title">Running Multi-Agent Feasibility &amp; Planning Pipeline…</h3>
+        <p id="loading-step" class="muted">Intake → Feasibility Gate → Parallel Market Scouts → Budget Audit Loop</p>
+      </div>
+
+      <div id="guardrail-banner" class="alert alert-danger hidden"></div>
+
+      <div id="results-container" class="results-stack hidden">
+        <!-- Stage 1 Feasibility Card -->
+        <div id="feasibility-card" class="card"></div>
+
+        <!-- Stage 2 Cost Breakdown & Selected Travel -->
+        <div id="cost-card" class="card hidden"></div>
+        <div id="bookings-grid" class="bookings-grid hidden"></div>
+
+        <!-- Day-by-Day Itinerary -->
+        <div id="itinerary-card" class="card hidden"></div>
+
+        <!-- Agent Narrative -->
+        <div id="narrative-card" class="card">
+          <div class="card-header-row">
+            <h3>Agent Summary</h3>
+            <span id="mode-pill" class="pill"></span>
+          </div>
+          <div id="narrative-body" class="markdown-body"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Follow-up Chat & Live OpenTelemetry Trace -->
+    <aside class="panel panel-side" aria-label="Chat and Observability">
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-tab="chat">Follow-Up Chat</button>
+        <button type="button" class="tab-btn" data-tab="trace">
+          Live Trace <span id="span-count" class="badge-count">0</span>
+        </button>
+      </div>
+
+      <!-- Tab: Chat -->
+      <div id="tab-chat" class="tab-pane active">
+        <div id="chat-messages" class="chat-messages">
+          <div class="chat-bubble assistant">
+            Submit a trip on the left first, then ask follow-up questions here — like
+            <em>"What if we increase our budget to $6,000?"</em> or
+            <em>"Switch destination to Mexico City."</em>
+          </div>
+        </div>
+        <form id="chat-form" class="chat-input-bar">
+          <input id="chat-input" type="text" placeholder="Refine budget, dates, or activities…" required />
+          <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
+        </form>
+      </div>
+
+      <!-- Tab: OpenTelemetry Trace -->
+      <div id="tab-trace" class="tab-pane">
+        <div class="trace-section">
+          <h4>Sub-Agent Pipeline Steps</h4>
+          <div id="agent-steps-list" class="trace-list muted">No agent run recorded yet.</div>
+        </div>
+        <div class="trace-section">
+          <h4>OpenTelemetry Spans</h4>
+          <div id="otel-spans-list" class="trace-list muted">No spans captured yet.</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
