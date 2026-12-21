@@ -43,3 +43,21 @@ def test_settings_defaults() -> None:
     settings = get_settings()
     assert settings.app_name == "voyage_gate"
     assert settings.port > 0
+
+
+async def test_backend_fast_api_app_exposes_adk_and_playground_routes_without_ui() -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from voyage_gate.fast_api_app import app
+
+    route_paths = {getattr(r, "path", "") for r in app.routes}
+    assert "/health" in route_paths
+    assert "/api/stream_reasoning_engine" in route_paths
+    assert "/api/reasoning_engine" in route_paths
+    # Verify UI routes (/api/plan, /static) are NOT coupled into Tier 1 backend
+    assert "/api/plan" not in route_paths
+    assert "/static" not in route_paths
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://backend") as client:
+        res = await client.get("/health")
+        assert res.status_code == 200

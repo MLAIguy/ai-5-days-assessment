@@ -17,6 +17,7 @@ from voyage_gate.app_utils.a2a import attach_a2a_routes
 from voyage_gate.app_utils.reasoning_engine_adapter import (
     attach_reasoning_engine_routes,
 )
+from voyage_gate.memory import drain_background_memory_tasks, get_shared_memory_service
 
 load_dotenv()
 allow_origins = (
@@ -38,6 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app=adk_app,
         session_service=services.get_session_service(),
         artifact_service=services.get_artifact_service(),
+        memory_service=get_shared_memory_service(),
         auto_create_session=True,
     )
     app.state.runner = runner
@@ -50,22 +52,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         rpc_path=f"/a2a/{adk_app.name}",
     )
     yield
+    await drain_background_memory_tasks()
 
 
 app: FastAPI = get_fast_api_app(
     agents_dir=AGENT_DIR,
     web=True,
     artifact_service_uri=services.ARTIFACT_SERVICE_URI,
+    memory_service_uri=services.MEMORY_SERVICE_URI,
     allow_origins=allow_origins,
     session_service_uri=services.SESSION_SERVICE_URI,
     otel_to_cloud=otel_to_cloud,
     lifespan=lifespan,
 )
 app.title = "voyage-gate"
-app.description = "VoyageGate Feasibility-First Multi-Agent Travel Planner"
+app.description = "VoyageGate Feasibility-First Multi-Agent Travel Planner (Tier 1 Backend)"
 
 attach_reasoning_engine_routes(app)
-
-from voyage_gate.server import attach_voyage_gate_ui_routes  # noqa: E402
-
-attach_voyage_gate_ui_routes(app)

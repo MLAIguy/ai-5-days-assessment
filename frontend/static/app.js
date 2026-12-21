@@ -142,7 +142,7 @@
       $("empty-state").classList.add("hidden");
       $("results-container").classList.add("hidden");
       $("guardrail-banner").classList.add("hidden");
-      $("loading-title").textContent = labelText || "Running Multi-Agent Feasibility & Planning Pipeline…";
+      $("loading-title").textContent = labelText || "Streaming from Agent Runtime…";
       $("loading-state").classList.remove("hidden");
     } else {
       $("loading-state").classList.add("hidden");
@@ -328,7 +328,7 @@
     `;
     bookingsGrid.classList.remove("hidden");
 
-    const mdUrl = `/api/sessions/${encodeURIComponent(state.sessionId)}/markdown?user_id=${encodeURIComponent(state.userId)}`;
+    const mdUrl = `/api/sessions/${encodeURIComponent(state.sessionId)}/markdown`;
     itineraryCard.innerHTML = `
       <div class="card-header-row">
         <h3>📅 Day-by-Day Verified Itinerary (${plan.days.length} Days)</h3>
@@ -398,7 +398,7 @@
 
     const spansEl = $("otel-spans-list");
     if (!spans || !spans.length) {
-      spansEl.innerHTML = "No OpenTelemetry spans captured.";
+      spansEl.innerHTML = "No spans captured.";
     } else {
       spansEl.innerHTML = spans
         .slice()
@@ -411,8 +411,7 @@
             <span>${sp.duration_ms} ms</span>
           </div>
           <div class="muted" style="font-size:11px;margin-top:2px;">
-            span=${escapeHtml((sp.span_id || "").slice(0, 10))}
-            ${sp.attributes && sp.attributes["agent.name"] ? " · " + escapeHtml(sp.attributes["agent.name"]) : ""}
+            ${sp.attributes && sp.attributes["agent.name"] ? escapeHtml(sp.attributes["agent.name"]) : ""}
           </div>
         </div>`
         )
@@ -459,8 +458,7 @@
     }
     renderVerifiedPlan(data.verified_plan);
 
-    $("mode-pill").textContent =
-      data.execution_mode === "adk_multi_agent" ? "ADK Multi-Agent" : "Deterministic Offline Mode";
+    $("mode-pill").textContent = data.backend_target || data.execution_mode || "ADK Backend";
     $("narrative-body").innerHTML = renderSimpleMarkdown(data.assistant_message);
   }
 
@@ -514,7 +512,7 @@
 
   async function submitChatMessage(message) {
     appendChatBubble("user", message);
-    setLoading(true, "Updating trip via multi-turn ADK session…");
+    setLoading(true, "Updating trip via remote ADK session…");
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -543,11 +541,11 @@
       const res = await fetch("/api/status");
       const info = await res.json();
       const badge = $("engine-badge");
-      if (info.live_llm_ready) {
-        badge.textContent = `ADK Live · ${info.model}`;
+      if (info.backend_reachable) {
+        badge.textContent = `Connected · ${info.backend_target}`;
         badge.className = "status-pill status-live";
       } else {
-        badge.textContent = "Offline Deterministic Mode";
+        badge.textContent = `Backend Unreachable · ${info.backend_target}`;
         badge.className = "status-pill status-fallback";
       }
       $("origins-list").innerHTML = (info.origins || [])
@@ -557,11 +555,10 @@
         .map((d) => `<option value="${escapeHtml(d.city)}">${escapeHtml(d.city)}, ${escapeHtml(d.country)}</option>`)
         .join("");
     } catch (_) {
-      $("engine-badge").textContent = "Server Offline";
+      $("engine-badge").textContent = "Frontend Offline";
     }
   }
 
-  // Event wiring
   $("trip-form").addEventListener("submit", (e) => {
     e.preventDefault();
     submitPlanForm();
@@ -618,7 +615,7 @@
     $("results-container").classList.add("hidden");
     $("guardrail-banner").classList.add("hidden");
     $("empty-state").classList.remove("hidden");
-    $("chat-messages").innerHTML = `<div class="chat-bubble assistant">Started a fresh session! Saved <code>user:*</code> preferences are still remembered across sessions.</div>`;
+    $("chat-messages").innerHTML = `<div class="chat-bubble assistant">Started a fresh session!</div>`;
   });
 
   updateNightsBadge();

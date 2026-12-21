@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any
 
 from google.adk.tools import ToolContext
 
-from voyage_gate.schemas import ActivityOption, ComfortTier, FlightOption, HotelOption
+from voyage_gate.schemas import (
+    ActivityOption,
+    ActivitySearchResponse,
+    ComfortTier,
+    FlightOption,
+    FlightSearchResponse,
+    HotelOption,
+    HotelSearchResponse,
+)
 from voyage_gate.tools.catalog import (
     HOTEL_TAX_RATE,
     compute_base_economy_roundtrip_usd,
@@ -25,9 +32,9 @@ def search_flights(
     start_date: str,
     end_date: str,
     travelers: int,
-    comfort_tier: str = "standard",
+    comfort_tier: ComfortTier = "standard",
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> FlightSearchResponse:
     """Search synthetic round-trip flight options for the route, dates, and group size.
 
     Args:
@@ -89,7 +96,6 @@ def search_flights(
         ),
     ]
 
-    # Sort recommended match first based on comfort_tier, then ascending price
     preferred_cabin = {
         "budget": "economy",
         "standard": "economy",
@@ -99,14 +105,15 @@ def search_flights(
         key=lambda f: (0 if f.cabin == preferred_cabin else 1, f.total_group_price_usd)
     )
 
-    serialized = [opt.model_dump() for opt in options]
     if tool_context is not None:
-        tool_context.state["flight_candidates"] = serialized
-    return {
-        "route": f"{origin_hub.city} ({origin_hub.code}) -> {dest_profile.city} ({dest_profile.airport_code})",
-        "travelers": travelers,
-        "flights": serialized,
-    }
+        tool_context.state["flight_candidates"] = [
+            opt.model_dump(mode="json") for opt in options
+        ]
+    return FlightSearchResponse(
+        route=f"{origin_hub.city} ({origin_hub.code}) -> {dest_profile.city} ({dest_profile.airport_code})",
+        travelers=travelers,
+        flights=options,
+    )
 
 
 def search_hotels(
@@ -114,9 +121,9 @@ def search_hotels(
     start_date: str,
     end_date: str,
     travelers: int,
-    comfort_tier: str = "standard",
+    comfort_tier: ComfortTier = "standard",
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> HotelSearchResponse:
     """Search synthetic hotel and lodging options with room count and tax included.
 
     Args:
@@ -159,15 +166,16 @@ def search_hotels(
         )
 
     options.sort(key=lambda h: (0 if h.tier == tier else 1, h.total_stay_with_tax_usd))
-    serialized = [h.model_dump() for h in options]
     if tool_context is not None:
-        tool_context.state["hotel_candidates"] = serialized
-    return {
-        "destination": dest_profile.city,
-        "nights": nights,
-        "rooms_required": rooms,
-        "hotels": serialized,
-    }
+        tool_context.state["hotel_candidates"] = [
+            h.model_dump(mode="json") for h in options
+        ]
+    return HotelSearchResponse(
+        destination=dest_profile.city,
+        nights=nights,
+        rooms_required=rooms,
+        hotels=options,
+    )
 
 
 def search_activities(
@@ -176,7 +184,7 @@ def search_activities(
     interests: list[str] | None = None,
     max_price_per_person_usd: float | None = None,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> ActivitySearchResponse:
     """Search curated sightseeing, food, nature, and cultural activities at a destination.
 
     Args:
@@ -210,11 +218,12 @@ def search_activities(
             a.price_per_person_usd,
         )
     )
-    serialized = [a.model_dump() for a in options]
     if tool_context is not None:
-        tool_context.state["activity_candidates"] = serialized
-    return {
-        "destination": dest_profile.city,
-        "travelers": travelers,
-        "activities": serialized,
-    }
+        tool_context.state["activity_candidates"] = [
+            a.model_dump(mode="json") for a in options
+        ]
+    return ActivitySearchResponse(
+        destination=dest_profile.city,
+        travelers=travelers,
+        activities=options,
+    )

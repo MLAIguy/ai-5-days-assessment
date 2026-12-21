@@ -5,4 +5,7 @@
 .gcloudignore
 /extensions/
 /.agents-cli-original/
+/frontend/
 /tests/
+/eval/
+/deployment/

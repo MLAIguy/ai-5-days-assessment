@@ -8,7 +8,7 @@ on:
 
 jobs:
   lint-and-test:
-    name: Lint, Unit/Pipeline/API Tests & Eval Schema
+    name: Lint, Decoupled Backend & Frontend Tests & Eval Schema
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -22,24 +22,27 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --extra dev --extra deploy
 
-      - name: Run Ruff linter
-        run: uv run ruff check voyage_gate tests
+      - name: Run Ruff linter across both tiers
+        run: uv run ruff check voyage_gate frontend tests
 
-      - name: Verify agents-cli manifest & project config
+      - name: Verify agents-cli manifest & Tier 1 backend config
         env:
           DO_NOT_TRACK: "1"
         run: uv run agents-cli info
 
-      - name: Run deterministic unit, multi-agent pipeline & FastAPI UI tests
-        run: uv run pytest -v --cov=voyage_gate --cov-report=term-missing
+      - name: Run Tier 1 Backend + Tier 2 Frontend tests & AST decoupling check
+        run: uv run pytest -v --cov=voyage_gate --cov=frontend --cov-report=term-missing
 
-  docker-build:
-    name: Verify Production Container Build
+  docker-builds:
+    name: Verify Isolated Backend & Frontend Container Builds
     runs-on: ubuntu-latest
     needs: lint-and-test
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build production Docker image
-        run: docker build -t voyage-gate:ci-check .
+      - name: Build Tier 1 Agent Runtime image (Dockerfile)
+        run: docker build -t voyage-gate-backend:ci-check .
+
+      - name: Build Tier 2 Cloud Run Frontend image (frontend/Dockerfile)
+        run: docker build -f frontend/Dockerfile -t voyage-gate-frontend:ci-check .

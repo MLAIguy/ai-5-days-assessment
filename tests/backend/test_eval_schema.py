@@ -5,7 +5,7 @@ from pathlib import Path
 from google.adk.evaluation.eval_config import EvalConfig
 from google.adk.evaluation.eval_set import EvalSet
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def test_eval_files_validate_against_adk_schemas() -> None:

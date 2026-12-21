@@ -1,4 +1,4 @@
-"""OpenTelemetry tracing setup, structured logging, and in-memory span ring buffer."""
+"""OpenTelemetry tracing setup, PII-redacted structured logging, and span ring buffer."""
 
 from __future__ import annotations
 
@@ -15,9 +15,15 @@ from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    SimpleSpanProcessor,
+    SpanExporter,
+    SpanExportResult,
+)
 
 from voyage_gate.config import get_settings
+from voyage_gate.privacy import sanitize_value
 
 current_session_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "voyage_gate_session_id", default="global"
@@ -25,7 +31,7 @@ current_session_id: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 
 class RingBufferSpanExporter(SpanExporter):
-    """Captures recent OpenTelemetry spans in memory for live UI inspection and diagnostics."""
+    """Captures recent PII-sanitized OpenTelemetry spans in memory for diagnostics."""
 
     def __init__(self, maxlen: int = 400) -> None:
         self._spans: deque[dict[str, Any]] = deque(maxlen=maxlen)
@@ -35,8 +41,9 @@ class RingBufferSpanExporter(SpanExporter):
             start_ns = span.start_time or 0
             end_ns = span.end_time or start_ns
             duration_ms = round(max(0.0, (end_ns - start_ns) / 1_000_000.0), 2)
-            attrs = dict(span.attributes or {})
-            session_id = str(attrs.get("voyage_gate.session_id") or current_session_id.get())
+            raw_attrs = dict(span.attributes or {})
+            clean_attrs = sanitize_value(raw_attrs)
+            session_id = str(clean_attrs.get("voyage_gate.session_id") or current_session_id.get())
             self._spans.append(
                 {
                     "trace_id": f"{span.context.trace_id:032x}" if span.context else "",
@@ -49,7 +56,7 @@ class RingBufferSpanExporter(SpanExporter):
                     "timestamp": datetime.fromtimestamp(start_ns / 1e9, tz=UTC).isoformat()
                     if start_ns
                     else datetime.now(tz=UTC).isoformat(),
-                    "attributes": attrs,
+                    "attributes": clean_attrs,
                 }
             )
         return SpanExportResult.SUCCESS
@@ -88,7 +95,6 @@ def init_observability() -> TracerProvider:
         return current_provider
 
     if isinstance(current_provider, TracerProvider):
-        # Preserve host TracerProvider (e.g. Vertex AI Agent Engine Cloud Trace)
         current_provider.add_span_processor(SimpleSpanProcessor(_RING_EXPORTER))
         _INITIALIZED = True
         return current_provider
@@ -96,7 +102,7 @@ def init_observability() -> TracerProvider:
     resource = Resource.create(
         {
             "service.name": settings.otel_service_name,
-            "service.version": "0.1.0",
+            "service.version": "0.2.0",
         }
     )
     provider = TracerProvider(resource=resource)
@@ -124,12 +130,13 @@ def get_span_exporter() -> RingBufferSpanExporter:
 
 
 def log_structured(event: str, **fields: Any) -> None:
-    """Emit a single-line structured JSON log record."""
+    """Emit a single-line PII-redacted structured JSON log record."""
     logger = logging.getLogger("voyage_gate")
+    sanitized_fields = sanitize_value(fields)
     payload = {
         "timestamp": datetime.now(tz=UTC).isoformat(),
         "event": event,
         "session_id": current_session_id.get(),
-        **fields,
+        **sanitized_fields,
     }
     logger.info(json.dumps(payload, default=str))

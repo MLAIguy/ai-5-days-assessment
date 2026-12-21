@@ -1,6 +1,9 @@
-"""Unit tests for Phase 2 synthetic travel catalog, feasibility floor math, and ADK FunctionTools."""
+"""Unit tests for Phase 2 synthetic travel catalog, strict Pydantic tool schemas, and math."""
+
+from typing import get_origin, get_type_hints
 
 from google.adk.tools import FunctionTool
+from pydantic import BaseModel
 
 from voyage_gate.tools import (
     approve_itinerary,
@@ -8,6 +11,7 @@ from voyage_gate.tools import (
     check_destination_seasonality,
     evaluate_trip_feasibility,
     find_feasible_alternatives,
+    place_reservation_hold,
     recall_traveler_preferences,
     save_traveler_preferences,
     search_activities,
@@ -17,8 +21,8 @@ from voyage_gate.tools import (
 from voyage_gate.tools.catalog import compute_rooms_required, resolve_destination
 
 
-def test_all_tools_wrap_cleanly_as_adk_function_tools() -> None:
-    """Ensure ADK FunctionTool schema introspection succeeds on all 9 exported tools."""
+def test_all_tools_wrap_cleanly_and_enforce_strict_pydantic_schemas() -> None:
+    """Ensure every exported tool uses strict Pydantic schemas with zero loose dict annotations."""
     fns = [
         evaluate_trip_feasibility,
         find_feasible_alternatives,
@@ -30,12 +34,24 @@ def test_all_tools_wrap_cleanly_as_adk_function_tools() -> None:
         approve_itinerary,
         save_traveler_preferences,
         recall_traveler_preferences,
+        place_reservation_hold,
     ]
     for fn in fns:
         ft = FunctionTool(fn)
         decl = ft._get_declaration()
         assert decl is not None
         assert decl.name == fn.__name__
+
+        hints = get_type_hints(fn)
+        assert "return" in hints
+        ret_type = hints["return"]
+        assert isinstance(ret_type, type) and issubclass(ret_type, BaseModel), (
+            f"{fn.__name__} return annotation must be a strict Pydantic BaseModel, got {ret_type}"
+        )
+        for param_name, param_type in hints.items():
+            assert get_origin(param_type) is not dict and param_type is not dict, (
+                f"{fn.__name__} parameter {param_name!r} uses loose dict typing: {param_type}"
+            )
 
 
 def test_multi_room_occupancy_math() -> None:

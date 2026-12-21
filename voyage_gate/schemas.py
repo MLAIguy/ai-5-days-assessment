@@ -1,4 +1,4 @@
-"""Pydantic data models shared across tools, agents, and API endpoints."""
+"""Strict Pydantic data models for all VoyageGate tool inputs, outputs, and agent state."""
 
 from __future__ import annotations
 
@@ -10,7 +10,20 @@ from pydantic import BaseModel, Field, model_validator
 ComfortTier = Literal["budget", "standard", "luxury"]
 
 
-class TripRequest(BaseModel):
+class ToolSchemaModel(BaseModel):
+    """Base Pydantic schema for tool inputs and outputs with dict-read helpers."""
+
+    def __getitem__(self, item: str) -> Any:
+        return self.model_dump(mode="json")[item]
+
+    def __contains__(self, item: object) -> bool:
+        return isinstance(item, str) and item in self.model_dump(mode="json")
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.model_dump(mode="json").get(key, default)
+
+
+class TripRequest(ToolSchemaModel):
     """Normalized traveler specifications for feasibility evaluation and planning."""
 
     origin: str = Field(..., min_length=2, description="Origin city or IATA airport code")
@@ -45,7 +58,19 @@ class TripRequest(BaseModel):
         return values
 
 
-class CostFloorBreakdown(BaseModel):
+class TripPatchSpec(ToolSchemaModel):
+    """Typed parameter overrides used by 1-click feasibility remediation actions."""
+
+    origin: str | None = None
+    destination: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    travelers: int | None = None
+    total_budget_usd: float | None = None
+    comfort_tier: ComfortTier | None = None
+
+
+class CostFloorBreakdown(ToolSchemaModel):
     """Minimum realistic costs required to make the trip viable."""
 
     min_flights_usd: float = Field(..., ge=0)
@@ -55,7 +80,7 @@ class CostFloorBreakdown(BaseModel):
     total_floor_usd: float = Field(..., ge=0)
 
 
-class FeasibilityAlternative(BaseModel):
+class FeasibilityAlternative(ToolSchemaModel):
     """Pre-verified adjustment that turns an infeasible request into a feasible trip."""
 
     label: str
@@ -67,10 +92,30 @@ class FeasibilityAlternative(BaseModel):
     ]
     summary: str
     estimated_total_usd: float = Field(..., ge=0)
-    patch: dict[str, Any] = Field(default_factory=dict)
+    patch: TripPatchSpec = Field(default_factory=TripPatchSpec)
 
 
-class FeasibilityReport(BaseModel):
+class SeasonalityResponse(ToolSchemaModel):
+    """Structured seasonality and weather report returned by check_destination_seasonality."""
+
+    destination: str
+    country: str
+    month: int = Field(..., ge=1, le=12)
+    season_label: Literal["peak", "shoulder", "off_peak"]
+    price_multiplier: float = Field(..., gt=0)
+    weather_summary: str
+    seasonal_advisory: str | None = None
+    off_peak_months: list[int] = Field(default_factory=list)
+
+
+class AlternativesResponse(ToolSchemaModel):
+    """Structured list of pre-verified feasible trip adjustments."""
+
+    alternatives: list[FeasibilityAlternative] = Field(default_factory=list)
+    count: int = Field(..., ge=0)
+
+
+class FeasibilityReport(ToolSchemaModel):
     """Structured output of Stage 1 Feasibility Gate."""
 
     feasible: bool
@@ -90,7 +135,7 @@ class FeasibilityReport(BaseModel):
     alternatives: list[FeasibilityAlternative] = Field(default_factory=list)
 
 
-class FlightOption(BaseModel):
+class FlightOption(ToolSchemaModel):
     """Synthetic round-trip flight option."""
 
     flight_id: str
@@ -103,7 +148,15 @@ class FlightOption(BaseModel):
     notes: str = ""
 
 
-class HotelOption(BaseModel):
+class FlightSearchResponse(ToolSchemaModel):
+    """Typed output of search_flights."""
+
+    route: str
+    travelers: int = Field(..., ge=1)
+    flights: list[FlightOption] = Field(default_factory=list)
+
+
+class HotelOption(ToolSchemaModel):
     """Synthetic hotel/lodging option including occupancy and tax math."""
 
     hotel_id: str
@@ -118,7 +171,16 @@ class HotelOption(BaseModel):
     amenities: list[str] = Field(default_factory=list)
 
 
-class ActivityOption(BaseModel):
+class HotelSearchResponse(ToolSchemaModel):
+    """Typed output of search_hotels."""
+
+    destination: str
+    nights: int = Field(..., ge=1)
+    rooms_required: int = Field(..., ge=1)
+    hotels: list[HotelOption] = Field(default_factory=list)
+
+
+class ActivityOption(ToolSchemaModel):
     """Curated destination activity option."""
 
     activity_id: str
@@ -130,7 +192,27 @@ class ActivityOption(BaseModel):
     highlights: str
 
 
-class ScheduledActivity(BaseModel):
+class ActivitySearchResponse(ToolSchemaModel):
+    """Typed output of search_activities."""
+
+    destination: str
+    travelers: int = Field(..., ge=1)
+    activities: list[ActivityOption] = Field(default_factory=list)
+
+
+class DayActivitySelection(ToolSchemaModel):
+    """Strict Pydantic input schema for a single day's proposed activities in audit_itinerary_budget."""
+
+    day_number: int = Field(..., ge=1, description="1-indexed day number of the trip")
+    theme: str = Field(..., min_length=1, description="Short theme title for this day")
+    activity_ids: list[str] = Field(
+        default_factory=list,
+        description="List of activity_id strings selected from search_activities",
+    )
+    notes: str = Field(default="", description="Optional pacing or dining note for the day")
+
+
+class ScheduledActivity(ToolSchemaModel):
     """Activity scheduled into a specific itinerary day."""
 
     time_slot: Literal["morning", "afternoon", "evening"]
@@ -141,7 +223,7 @@ class ScheduledActivity(BaseModel):
     notes: str = ""
 
 
-class DayItinerary(BaseModel):
+class DayItinerary(ToolSchemaModel):
     """Single day plan within a verified trip itinerary."""
 
     day_number: int = Field(..., ge=1)
@@ -152,7 +234,7 @@ class DayItinerary(BaseModel):
     day_total_usd: float = Field(..., ge=0)
 
 
-class CostSummary(BaseModel):
+class CostSummary(ToolSchemaModel):
     """Itemized budget ledger for a complete trip plan."""
 
     flights_usd: float
@@ -164,7 +246,7 @@ class CostSummary(BaseModel):
     remaining_budget_usd: float
 
 
-class BudgetAuditResult(BaseModel):
+class BudgetAuditResult(ToolSchemaModel):
     """Deterministic verification result emitted by audit_itinerary_budget."""
 
     approved: bool
@@ -175,7 +257,55 @@ class BudgetAuditResult(BaseModel):
     issues: list[str] = Field(default_factory=list)
 
 
-class VerifiedTripPlan(BaseModel):
+class ItineraryApprovalResponse(ToolSchemaModel):
+    """Typed output of approve_itinerary."""
+
+    approved: bool
+    artifact_filename: str | None = None
+    total_estimated_usd: float | None = None
+    remaining_budget_usd: float | None = None
+    error: str | None = None
+    issues: list[str] = Field(default_factory=list)
+
+
+class TravelerPreferencesData(ToolSchemaModel):
+    """Structured user-scoped preferences stored across sessions."""
+
+    home_origin: str | None = None
+    preferred_tier: ComfortTier | None = None
+    interests: list[str] = Field(default_factory=list)
+    past_destinations: list[str] = Field(default_factory=list)
+
+
+class PreferenceSaveResponse(ToolSchemaModel):
+    """Typed output of save_traveler_preferences."""
+
+    saved: bool
+    background_consolidation_scheduled: bool = False
+    reason: str | None = None
+    preferences: TravelerPreferencesData = Field(default_factory=TravelerPreferencesData)
+
+
+class PreferenceRecallResponse(ToolSchemaModel):
+    """Typed output of recall_traveler_preferences."""
+
+    preferences: TravelerPreferencesData = Field(default_factory=TravelerPreferencesData)
+    memories: list[str] = Field(default_factory=list)
+
+
+class ReservationHoldResponse(ToolSchemaModel):
+    """Typed output of place_reservation_hold (Human-in-the-Loop gated action)."""
+
+    status: Literal["confirmed", "pending_confirmation", "rejected", "error"]
+    hold_reference: str | None = None
+    destination: str | None = None
+    flight_id: str | None = None
+    hotel_id: str | None = None
+    total_committed_usd: float | None = None
+    message: str
+
+
+class VerifiedTripPlan(ToolSchemaModel):
     """Final budget-audited trip itinerary."""
 
     trip_request: TripRequest

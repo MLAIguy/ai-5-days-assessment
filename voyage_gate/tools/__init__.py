@@ -1,5 +1,9 @@
-"""Deterministic tools and synthetic travel catalog exported for VoyageGate agents."""
+"""Strict Pydantic-typed tools and synthetic catalog exported for VoyageGate agents."""
 
+from voyage_gate.tools.booking_tools import (
+    place_reservation_hold,
+    reservation_hold_tool,
+)
 from voyage_gate.tools.budget_tools import (
     approve_itinerary,
     audit_itinerary_budget,
@@ -27,7 +31,9 @@ __all__ = [
     "evaluate_trip_feasibility",
     "find_feasible_alternatives",
     "format_plan_markdown",
+    "place_reservation_hold",
     "recall_traveler_preferences",
+    "reservation_hold_tool",
     "save_traveler_preferences",
     "search_activities",
     "search_flights",

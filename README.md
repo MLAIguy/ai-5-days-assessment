@@ -1,57 +1,55 @@
-# VoyageGate — Feasibility-First Multi-Agent Travel Planner
+# VoyageGate — Decoupled Multi-Agent Travel Planner
 
-**VoyageGate** is a multi-agent travel planning application built on **Google Agent Development Kit (ADK-Python)**, **FastAPI**, and **OpenTelemetry**, with deployment automation via **`agents-cli`** (Vertex AI Agent Runtime & Cloud Run) and **Terraform**.
+**VoyageGate** is a feasibility-first, two-tier multi-agent travel planning system built on **Google Agent Development Kit (ADK-Python)**, **A2A**, **FastAPI**, and **OpenTelemetry**, deployed across **Vertex AI Agent Runtime** (Tier 1 Backend) and **Google Cloud Run** (Tier 2 Web Dashboard).
 
 > **Synthetic Benchmark Notice:** All route distances, airfare tiers, hotel inventories, seasonal multipliers, and local activities in this repository are **100% synthetic** and deterministic — requiring zero third-party travel API keys while enabling reproducible automated evaluation.
 
 ---
 
-## 1. Problem & Why This Needs a Multi-Agent Architecture
+## 1. Problem & Why This Uses a Gated Multi-Agent Pipeline
 
 ### The Problem
-Travelers routinely attempt to plan group trips with conflicting constraints — strict total budgets, multi-room party sizes, peak-season pricing, and long-haul flight times — only to discover mid-booking that flights and hotel rooms alone exceed their budget. Conversely, asking a single LLM call for a budget itinerary frequently produces hallucinated fares, ignores room-occupancy math (`ceil(travelers / 2)`), or outputs line items whose sum exceeds the stated cap.
+Travelers routinely plan group trips with conflicting constraints — strict total budgets, multi-room party sizes (`ceil(travelers / 2)`), peak-season surcharges, and long-haul transit times — only to discover mid-booking that flights and rooms alone exceed their budget. Asking a single LLM prompt for a budget itinerary frequently produces hallucinated prices or line items that fail to sum below the budget cap.
 
-### The VoyageGate Two-Stage Solution
-Instead of relying on single-shot text generation for pricing arithmetic, VoyageGate enforces a **two-stage gated multi-agent pipeline**:
-
+### The Two-Stage Agentic Solution
 1. **Stage 1 — Hard Deterministic Feasibility Gate:**
-   * Computes exact minimum cost floors (`round_trip_flights * travelers` + `ceil(travelers / 2) * nights * 1.14_tax` + `daily_meals_and_transit * travelers * nights`) alongside one-way flight transit duration vs. stay length and seasonal advisories.
-   * **If Infeasible:** Short-circuits itinerary scouting and delegates to an **Infeasible Advisor Agent** that itemizes the exact shortfall and computes **pre-verified adjustments** (target budget, off-peak date/duration shift, or alternative destinations that fit the user's exact budget).
+   * Computes exact minimum cost floors (`round_trip_flights * travelers` + `ceil(travelers / 2) * nights * 1.14_tax` + `daily_meals_and_transit * travelers * nights`), transit hours vs. trip duration, and seasonal advisories.
+   * **If Infeasible:** Short-circuits itinerary scouting and routes to an **Infeasible Advisor Agent** that itemizes the exact shortfall and calculates **pre-verified adjustments** (target budget, off-peak date/duration shift, or alternative destinations fitting the user's exact budget).
    * **If Feasible:** Unlocks Stage 2.
 2. **Stage 2 — Parallel Market Scouting & Self-Correcting Budget Audit Loop:**
    * Runs three specialist scouts concurrently via `ParallelAgent` (*Flights*, *Hotels*, *Activities*).
-   * Runs a `LoopAgent` (*Itinerary Composer* + *Deterministic Budget Auditor*) up to 3 iterations. The auditor executes exact Python ledger math (`audit_itinerary_budget`) and only triggers loop exit (`approve_itinerary` with `escalate = True` + Markdown artifact export) once `flights + hotel + meals_and_transit + activities <= total_budget_usd`.
+   * Runs a `LoopAgent` (*Itinerary Composer* + *Deterministic Budget Auditor*) up to 3 iterations. The auditor executes exact Python ledger math (`audit_itinerary_budget`) and only escalates out of the loop (`approve_itinerary`) once `flights + hotel + meals_and_transit + activities <= total_budget_usd`.
 
 ---
 
-## 2. Architecture
+## 2. Decoupled Two-Tier Cloud Architecture
+
+The frontend web dashboard (`frontend/`) and the ADK agent backend (`voyage_gate/`) are **strictly decoupled** across separate packages, containers, IAM identities, and deployment lifecycles (enforced by an AST import-isolation test in `tests/frontend/test_frontend_gateway.py`):
 
 ```mermaid
-flowchart TD
-    UI["Interactive Web UI (Form + Presets + Chat + Trace)"] --> FastAPI["FastAPI Server (voyage_gate.fast_api_app)"]
-    Playground["GCP Agent Playground / A2A Clients"] --> FastAPI
-    FastAPI --> Root["voyage_gate_coordinator (SequentialAgent)"]
+flowchart LR
+    subgraph Tier2["Tier 2: Cloud Run Frontend (frontend/)"]
+        Browser["Traveler Browser"] --> UIApp["FastAPI UI Gateway (512Mi)"]
+        UIApp --> Client["AgentRuntimeClient (HTTPS / IAM)"]
+    end
 
-    Root --> Intake["1. intake_and_memory_agent (LlmAgent + PII Guardrail)"]
-    Intake -->|"Recalls & saves user:* preferences"| Feas["2. feasibility_evaluator_agent (LlmAgent + Floor Tools)"]
-    Feas -->|"Writes state['feasibility_report']"| Gate{"3. FeasibilityGateAgent (Custom BaseAgent)"}
-
-    Gate -->|"feasible == false"| Advisor["infeasible_advisor_agent (Shortfall + Verified Fixes)"]
-
-    Gate -->|"feasible == true"| Scouts["4. market_scouts_parallel (ParallelAgent)"]
-    Scouts --> FS["flight_scout_agent"]
-    Scouts --> HS["hotel_scout_agent"]
-    Scouts --> AS["activity_scout_agent"]
-
-    FS --> Loop["5. budget_audit_loop (LoopAgent, max_iterations=3)"]
-    HS --> Loop
-    AS --> Loop
-
-    Loop --> Composer["itinerary_composer_agent"]
-    Composer --> Auditor["budget_auditor_agent (audit_itinerary_budget + approve_itinerary)"]
-    Auditor -->|"Over budget -> swap hints"| Composer
-    Auditor -->|"Verified <= budget (escalate=True)"| Presenter["6. final_presenter_agent + Markdown Artifact"]
+    subgraph Tier1["Tier 1: Vertex AI Agent Runtime (voyage_gate/)"]
+        Client -->|":query & :streamQuery (roles/aiplatform.user)"| Runtime["voyage_gate.fast_api_app (ADK + A2A)"]
+        Playground["GCP Agent Playground / A2A Peers"] --> Runtime
+        Runtime --> Intake["1. intake_and_memory_agent"]
+        Intake --> Feas["2. feasibility_evaluator_agent"]
+        Feas --> Gate{"3. FeasibilityGateAgent"}
+        Gate -->|"feasible == false"| Advisor["infeasible_advisor_agent"]
+        Gate -->|"feasible == true"| Scouts["4. market_scouts_parallel (ParallelAgent)"]
+        Scouts --> Loop["5. budget_audit_loop (LoopAgent)"]
+        Loop --> Presenter["6. final_presenter_agent"]
+    end
 ```
+
+### Why Two Decoupled Tiers?
+* **Least-Privilege Security Boundary:** The Cloud Run frontend holds **only** `roles/aiplatform.user` to invoke `AGENT_RUNTIME_ID`, while the ADK backend runs under its own isolated **Agent Identity** with zero UI exposure.
+* **Unified Sessions & Cloud Trace:** Every trip evaluated in the Web UI executes on the same **Vertex AI Agent Runtime** as the GCP Console Playground and A2A clients — consolidating all sessions, OpenTelemetry traces, and metrics in one place.
+* **Independent Scaling & Fast UI Rollouts:** `frontend/Dockerfile` installs only 6 lightweight web packages (`~150MB` image) and deploys in seconds without rebuilding the multi-agent backend container.
 
 ---
 
@@ -59,106 +57,115 @@ flowchart TD
 
 | Pillar | Implementation in VoyageGate |
 | :--- | :--- |
-| **Tool & Interface Design** | 9 strongly typed ADK `FunctionTool`s in `voyage_gate/tools/` with docstrings & deterministic pricing/ledger math; `before_tool_guardrail` argument bounds checking; unified FastAPI app serving a custom 3-column Web UI (`/`), REST API (`/api/plan`, `/api/chat`), ADK Dev UI (`/dev-ui`), A2A AgentCard (`/a2a/voyage_gate/.well-known/agent-card.json`), and Agent Runtime Playground proxy routes. |
-| **Context & Memory** | Shared `SessionService` (`VertexAiSessionService` on Agent Runtime / `InMemorySessionService` locally), `InMemoryMemoryService`, and `ArtifactService` (`GcsArtifactService` / `InMemoryArtifactService`); persistent `user:*` travel preferences across sessions; downloadable Markdown itinerary artifacts (`itinerary_<city>.md`). |
-| **Orchestration & Logic** | Combines `SequentialAgent`, custom conditional `BaseAgent` (`FeasibilityGateAgent`), `ParallelAgent` (`market_scouts_parallel`), and `LoopAgent` (`budget_audit_loop` with `approve_itinerary` escalation), plus `before_model_guardrail` blocking accidental PII (credit cards, SSNs) and prompt-injection attempts. |
-| **Observability & Tracing** | OpenTelemetry `TracerProvider` (`voyage_gate/observability.py`) compatible with Google Cloud Trace (`--otel_to_cloud` / `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true`) and OTLP HTTP collectors, structured JSON logs, in-memory `RingBufferSpanExporter` powering the Web UI's **Live Trace** inspector, and an ADK evaluation suite (`eval/`). |
-| **Infrastructure & CI/CD** | `agents-cli-manifest.yaml`, multi-stage non-root `Dockerfile`, Terraform IaC (`deployment/terraform/` for Cloud Run v2, Artifact Registry, least-privilege IAM), GitHub Actions CI (`.github/workflows/ci.yml`: Ruff + Pytest + Docker build) and CD (`.github/workflows/deploy.yml`: Workload Identity Federation + pre-deploy live model smoke gate + `agents-cli deploy`). |
+| **Tool & Interface Design** | 10 strictly typed ADK `FunctionTool`s in `voyage_gate/tools/` with explicit Pydantic `BaseModel` input and output schemas (`voyage_gate/schemas.py`, zero loose `dict[str, Any]` signatures), actionable recovery guidance, `before_tool_guardrail` bounds validation, A2A v0.3/v1.0 AgentCard (`/a2a/voyage_gate/.well-known/agent-card.json`), Reasoning Engine Playground adapter, and decoupled Cloud Run 3-column Web Dashboard (`frontend/`). |
+| **Context & Memory** | `VertexAiSessionService` / `InMemorySessionService`, `VertexAiMemoryBankService` / `InMemoryMemoryService`, and `GcsArtifactService` / `InMemoryArtifactService`; persistent `user:*` travel preferences across sessions; **non-blocking background memory consolidation** dispatched via `asyncio.create_task` (`voyage_gate/memory.py`) outside the main request latency path; downloadable Markdown itinerary artifacts (`itinerary_<city>.md`). |
+| **Orchestration & Logic** | `SequentialAgent` + custom conditional `BaseAgent` (`FeasibilityGateAgent`) + `ParallelAgent` (`market_scouts_parallel`) + `LoopAgent` (`budget_audit_loop` with `approve_itinerary` exit escalation); **strategic task-complexity model routing** (`ModelRouter` + `ResilientGemini` fallback across `low` -> `gemini-3-flash-preview`, `medium` -> `gemini-4-hydrogen`, `high` -> `gemini-3.1-pro-preview`); **Human-in-the-Loop (HITL) execution stop** (`place_reservation_hold` with `require_confirmation=True` + `tool_context.request_confirmation`). |
+| **Observability & Tracing** | OpenTelemetry `TracerProvider` (`voyage_gate/observability.py`) integrated with Google Cloud Trace and OTLP HTTP collectors; structured JSON logging; **pre-execution intent vs. post-execution outcome correlation** (`intent_id`, `expected_goal`, `outcome_status`, `intent_fulfilled` in `intent_outcome_ledger` & OTel spans); **active in-place PII redaction** (`voyage_gate/privacy.py`) scrubbing cards, SSNs, emails, phones, and passports across prompts, Memory Bank, logs, and spans without dropping legitimate user requests. |
+| **Infrastructure & CI/CD** | `agents-cli-manifest.yaml` + root `Dockerfile` (Tier 1 Backend), `frontend/Dockerfile` + `deployment/terraform/` provisioning Cloud Run v2 & least-privilege `roles/aiplatform.user` IAM (Tier 2 Frontend), GitHub Actions CI (`ci.yml` building both isolated Docker images + AST decoupling check) and CD (`deploy.yml` with Workload Identity Federation + pre-deploy multi-model live smoke gate). |
 
 ---
 
-## 4. Quickstart
+## 4. Quickstart (Local Two-Tier Development)
 
 ### Prerequisites
 * Python `3.11+` and [`uv`](https://docs.astral.sh/uv/)
-* Either **Google Cloud Application Default Credentials** (`gcloud auth login --update-adc`) or a **Gemini API Key** (`GOOGLE_API_KEY` in `.env`)
+* **Google Cloud Application Default Credentials** (`gcloud auth login --update-adc`) or a **Gemini API Key** (`GOOGLE_API_KEY` in `.env`)
 
 ### 1. Install Dependencies
 ```bash
 uv sync --extra dev --extra deploy --extra eval
 ```
 
-### 2. Configure Credentials (Optional if `gcloud` ADC is already active)
+### 2. Terminal 1 — Start Tier 1 ADK Agent Backend (`:8000`)
 ```bash
-cp .env.example .env
-# Edit .env to set GOOGLE_API_KEY, OR rely on active Google Cloud ADC
+make run-backend
+# Runs: .venv/bin/uvicorn voyage_gate.fast_api_app:app --host 127.0.0.1 --port 8000 --reload
 ```
+*(ADK Developer UI is also served at `http://127.0.0.1:8000/dev-ui`.)*
 
-### 3. Launch the Interactive Web UI
+### 3. Terminal 2 — Start Tier 2 Web Dashboard (`:8080`)
 ```bash
-.venv/bin/uvicorn voyage_gate.server:app --host 127.0.0.1 --port 8080 --reload
+make run-frontend
+# Runs: LOCAL_AGENT_URL=http://127.0.0.1:8000 .venv/bin/uvicorn frontend.main:app --host 127.0.0.1 --port 8080 --reload
 ```
-Open **http://127.0.0.1:8080** in your browser:
-* Click **Feasible Lisbon · \$4,500** or **Tight Tokyo · \$3,900** to watch Stage 1 pass, parallel scouts execute, and Stage 2 present an itemized budget breakdown + downloadable `.md` itinerary.
-* Click **Infeasible Paris (4 ppl · \$2,200)** to watch Stage 1 block itinerary generation, show the itemized 2-room + 4-flight floor shortfall, and offer 1-click **"Apply & Re-Run"** adjustments.
-* Open the **Live Trace** tab on the right to inspect sub-agent tool executions and OpenTelemetry spans in real time.
-
-*(ADK's developer playground is also served simultaneously at `http://127.0.0.1:8080/dev-ui`.)*
+Open **http://127.0.0.1:8080** in your browser to evaluate feasible and infeasible trips, apply 1-click fixes, refine itineraries in multi-turn chat, and inspect streamed traces!
 
 ---
 
 ## 5. Testing & Evaluation
 
-### Offline Unit, Multi-Agent Pipeline & FastAPI Tests
-Runs deterministically in ~1.5s with zero network calls or API keys required:
 ```bash
-.venv/bin/pytest -v
-```
+# Run all Tier 1 Backend + Tier 2 Frontend unit, pipeline, wire-protocol & AST decoupling tests
+make test
 
-### Pre-Deploy Live Model Availability Gate
-Verifies that `VOYAGE_MODEL` responds `200 OK` on the target Vertex AI / Gemini endpoint prior to building containers:
-```bash
-.venv/bin/pytest -m integration -v
-```
+# Run pre-deploy live Gemini model availability gate
+make smoke
 
-### ADK Trajectory & Response Evaluation
-```bash
+# Run ADK trajectory & response evaluation suite
 make eval
 ```
 
 ---
 
-## 6. Cloud Deployment
+## 6. Two-Tier Cloud Deployment
 
-### Option A: Vertex AI Agent Runtime (`agents-cli`)
+### Step 1 — Deploy Tier 1 Backend to Vertex AI Agent Runtime
 ```bash
 agents-cli login -i
-agents-cli deploy --project YOUR_PROJECT_ID --region us-central1
+agents-cli deploy --deployment-target agent_runtime --project YOUR_PROJECT_ID --region us-central1
 ```
+This writes your `remote_agent_runtime_id` (`projects/.../locations/us-central1/reasoningEngines/...`) to `deployment_metadata.json`.
 
-### Option B: Cloud Run via Terraform
+### Step 2 — Deploy Tier 2 Frontend Dashboard to Cloud Run
+Using `gcloud` / `Makefile`:
+```bash
+RUNTIME_ID=$(jq -r .remote_agent_runtime_id deployment_metadata.json)
+make deploy-frontend PROJECT_ID=YOUR_PROJECT_ID AGENT_RUNTIME_ID="$RUNTIME_ID"
+```
+Or via **Terraform** (`deployment/terraform/`):
 ```bash
 cd deployment/terraform
 terraform init
 terraform apply \
   -var="project_id=YOUR_PROJECT_ID" \
   -var="region=us-central1" \
-  -var="container_image=us-central1-docker.pkg.dev/YOUR_PROJECT_ID/voyage-gate-repo/voyage-gate:latest"
+  -var="agent_runtime_id=projects/YOUR_PROJECT_NUMBER/locations/us-central1/reasoningEngines/YOUR_ENGINE_ID" \
+  -var="frontend_container_image=us-central1-docker.pkg.dev/YOUR_PROJECT_ID/voyage-gate-ui-repo/voyage-gate-ui:latest"
 ```
 
 ---
 
-## 7. Repository Structure
+## 7. Repository Hierarchy
 
 ```text
-├── agents-cli-manifest.yaml     # agents-cli lifecycle & Agent Runtime manifest
-├── Dockerfile                   # Production Python 3.12 non-root container
-├── Makefile                     # Common dev, test, smoke, eval & deploy targets
-├── pyproject.toml               # Dependencies, pytest markers & Ruff config
-├── voyage_gate/
-│   ├── agent.py                 # Root SequentialAgent (`root_agent` & ADK `App`)
-│   ├── fast_api_app.py          # Unified FastAPI app (Web UI + ADK + A2A + Playground)
-│   ├── server.py                # Custom REST endpoints (/api/plan, /api/chat, /api/traces)
-│   ├── config.py                # Environment & ADC auto-detection
-│   ├── schemas.py               # Pydantic data contracts
-│   ├── callbacks.py             # PII/prompt-injection guardrails & tool OTel hooks
-│   ├── observability.py         # OpenTelemetry TracerProvider & ring-buffer exporter
-│   ├── agents/                  # Intake, Feasibility, Gate (BaseAgent), Scouts, Loop
-│   ├── tools/                   # Synthetic catalog, floor math, search, budget auditor, memory
-│   ├── app_utils/               # Shared ADK services, A2A routes & Reasoning Engine adapter
-│   └── static/                  # Zero-build single-page Travel Planner UI
-├── eval/                        # ADK EvalSet & EvalConfig definitions
-├── tests/                       # Unit, mock-LLM pipeline, FastAPI, eval schema & live smoke tests
-├── deployment/terraform/        # Cloud Run v2, Artifact Registry & least-privilege IAM
-└── .github/workflows/           # CI (lint + test + Docker build) & CD (WIF + deploy)
+ai-5-days-assessment/
+├── agents-cli-manifest.yaml          # Tier 1 Agent Runtime manifest
+├── Dockerfile                        # Tier 1 pure ADK backend container
+├── pyproject.toml                    # Backend & test dependencies
+├── Makefile                          # Unified build, test, run & two-tier deploy targets
+├── voyage_gate/                      # TIER 1: Pure ADK Multi-Agent Backend
+│   ├── agent.py                      # Root SequentialAgent (`root_agent` & ADK `App`)
+│   ├── fast_api_app.py               # ADK + A2A + Reasoning Engine Playground server
+│   ├── config.py                     # Tiered model & Vertex AI / API-key configuration
+│   ├── model_router.py               # Complexity-tier routing + `ResilientGemini` fallback
+│   ├── memory.py                     # Non-blocking background MemoryService consolidation
+│   ├── privacy.py                    # Active in-place PII scrubber across prompts/memory/logs
+│   ├── schemas.py                    # Strict Pydantic tool input/output schemas
+│   ├── callbacks.py                  # Intent-vs-outcome tracing, PII scrubbing & guardrails
+│   ├── observability.py              # OpenTelemetry TracerProvider & ring-buffer exporter
+│   ├── agents/                       # Intake, Feasibility, Gate (BaseAgent), Scouts, Loop
+│   ├── tools/                        # Catalog, floor math, search, budget auditor & HITL hold
+│   └── app_utils/                    # Shared ADK services, A2A routes & Playground adapter
+├── frontend/                         # TIER 2: Standalone Cloud Run Web Dashboard
+│   ├── Dockerfile                    # Lightweight ~150MB 6-package frontend container
+│   ├── pyproject.toml                # Standalone frontend dependencies (zero ADK coupling)
+│   ├── main.py                       # FastAPI UI gateway (/api/plan, /api/chat, /api/traces)
+│   ├── runtime_client.py             # HTTPS `:streamQuery` & `/run_sse` streaming client
+│   └── static/                       # Zero-build single-page Travel Planner UI
+├── deployment/terraform/             # Cloud Run v2 + least-privilege `roles/aiplatform.user` IAM
+├── eval/                             # ADK EvalSet & EvalConfig suite
+├── tests/
+│   ├── backend/                      # Catalog, auditor, guardrails, OTel, ADK pipeline & smoke
+│   └── frontend/                     # AST zero-coupling check + `:streamQuery` & `/run_sse` tests
+└── .github/workflows/                # CI (both Docker builds + pytest) & Two-Tier WIF CD
 ```

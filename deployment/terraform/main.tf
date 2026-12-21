@@ -22,7 +22,6 @@ locals {
     "logging.googleapis.com",
     "monitoring.googleapis.com",
     "run.googleapis.com",
-    "secretmanager.googleapis.com",
   ]
 }
 
@@ -33,44 +32,46 @@ resource "google_project_service" "enabled_apis" {
   disable_on_destroy = false
 }
 
-resource "google_artifact_registry_repository" "voyage_gate" {
+resource "google_artifact_registry_repository" "frontend_repo" {
   location      = var.region
-  repository_id = "${var.service_name}-repo"
-  description   = "Container images for VoyageGate ADK Travel Agent"
+  repository_id = "${var.frontend_service_name}-repo"
+  description   = "Container repository for the decoupled VoyageGate Cloud Run frontend tier"
   format        = "DOCKER"
   depends_on    = [google_project_service.enabled_apis]
 }
 
-resource "google_service_account" "agent_runtime_sa" {
-  account_id   = "${var.service_name}-sa"
-  display_name = "VoyageGate ADK Agent Runtime Service Account"
+# Least-privilege Service Account for Tier 2 Cloud Run Frontend:
+# Only holds permission to invoke Tier 1 Vertex AI Agent Runtime (`roles/aiplatform.user`) + telemetry.
+resource "google_service_account" "frontend_ui_sa" {
+  account_id   = "${var.frontend_service_name}-sa"
+  display_name = "VoyageGate Cloud Run Frontend Dashboard Service Account"
 }
 
-resource "google_project_iam_member" "vertex_ai_user" {
+resource "google_project_iam_member" "frontend_invokes_agent_runtime" {
   project = var.project_id
   role    = "roles/aiplatform.user"
-  member  = "serviceAccount:${google_service_account.agent_runtime_sa.email}"
+  member  = "serviceAccount:${google_service_account.frontend_ui_sa.email}"
 }
 
-resource "google_project_iam_member" "cloud_trace_agent" {
-  project = var.project_id
-  role    = "roles/cloudtrace.agent"
-  member  = "serviceAccount:${google_service_account.agent_runtime_sa.email}"
-}
-
-resource "google_project_iam_member" "log_writer" {
+resource "google_project_iam_member" "frontend_log_writer" {
   project = var.project_id
   role    = "roles/logging.logWriter"
-  member  = "serviceAccount:${google_service_account.agent_runtime_sa.email}"
+  member  = "serviceAccount:${google_service_account.frontend_ui_sa.email}"
 }
 
-resource "google_cloud_run_v2_service" "voyage_gate" {
-  name     = var.service_name
+resource "google_project_iam_member" "frontend_trace_agent" {
+  project = var.project_id
+  role    = "roles/cloudtrace.agent"
+  member  = "serviceAccount:${google_service_account.frontend_ui_sa.email}"
+}
+
+resource "google_cloud_run_v2_service" "voyage_gate_frontend" {
+  name     = var.frontend_service_name
   location = var.region
   ingress  = "INGRESS_TRAFFIC_ALL"
 
   template {
-    service_account = google_service_account.agent_runtime_sa.email
+    service_account = google_service_account.frontend_ui_sa.email
 
     scaling {
       min_instance_count = var.min_instances
@@ -78,7 +79,7 @@ resource "google_cloud_run_v2_service" "voyage_gate" {
     }
 
     containers {
-      image = var.container_image
+      image = var.frontend_container_image
 
       ports {
         container_port = 8080
@@ -86,8 +87,8 @@ resource "google_cloud_run_v2_service" "voyage_gate" {
 
       resources {
         limits = {
-          cpu    = "2"
-          memory = "2Gi"
+          cpu    = "1"
+          memory = "512Mi"
         }
       }
 
@@ -96,24 +97,16 @@ resource "google_cloud_run_v2_service" "voyage_gate" {
         value = var.project_id
       }
       env {
-        name  = "GOOGLE_CLOUD_LOCATION"
-        value = "global"
+        name  = "GOOGLE_CLOUD_REGION"
+        value = var.region
       }
       env {
-        name  = "GOOGLE_GENAI_USE_VERTEXAI"
-        value = "TRUE"
+        name  = "AGENT_RUNTIME_ID"
+        value = var.agent_runtime_id
       }
       env {
-        name  = "GOOGLE_GENAI_USE_ENTERPRISE"
-        value = "true"
-      }
-      env {
-        name  = "VOYAGE_MODEL"
-        value = var.model_name
-      }
-      env {
-        name  = "GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY"
-        value = "true"
+        name  = "AGENT_APP_NAME"
+        value = "voyage_gate"
       }
 
       startup_probe {
@@ -121,26 +114,26 @@ resource "google_cloud_run_v2_service" "voyage_gate" {
           path = "/health"
           port = 8080
         }
-        initial_delay_seconds = 3
+        initial_delay_seconds = 2
         period_seconds        = 5
-        failure_threshold     = 12
+        failure_threshold     = 10
       }
     }
   }
 
   depends_on = [
     google_project_service.enabled_apis,
-    google_project_iam_member.vertex_ai_user,
-    google_project_iam_member.cloud_trace_agent,
-    google_project_iam_member.log_writer,
+    google_project_iam_member.frontend_invokes_agent_runtime,
+    google_project_iam_member.frontend_log_writer,
+    google_project_iam_member.frontend_trace_agent,
   ]
 }
 
 resource "google_cloud_run_v2_service_iam_member" "public_invoker" {
   count    = var.allow_unauthenticated ? 1 : 0
-  project  = google_cloud_run_v2_service.voyage_gate.project
-  location = google_cloud_run_v2_service.voyage_gate.location
-  name     = google_cloud_run_v2_service.voyage_gate.name
+  project  = google_cloud_run_v2_service.voyage_gate_frontend.project
+  location = google_cloud_run_v2_service.voyage_gate_frontend.location
+  name     = google_cloud_run_v2_service.voyage_gate_frontend.name
   role     = "roles/run.invoker"
   member   = "allUsers"
 }

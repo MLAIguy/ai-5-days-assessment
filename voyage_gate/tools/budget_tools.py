@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
-from typing import Any
+from datetime import timedelta
 
 from google.adk.tools import ToolContext
 from google.genai import types
 
 from voyage_gate.schemas import (
+    ActivityOption,
     BudgetAuditResult,
     ComfortTier,
     CostSummary,
+    DayActivitySelection,
     DayItinerary,
     FlightOption,
     HotelOption,
+    ItineraryApprovalResponse,
     ScheduledActivity,
     TripRequest,
     VerifiedTripPlan,
@@ -25,74 +27,83 @@ from voyage_gate.tools.search_tools import search_activities, search_flights, se
 MAX_DAILY_ACTIVITY_HOURS = 9.0
 
 
-def _resolve_flight_and_hotel(
-    trip_req: dict[str, Any],
+def _resolve_candidates(
+    trip_req: TripRequest,
     flight_id: str,
     hotel_id: str,
-    state: dict[str, Any] | None,
-) -> tuple[FlightOption, HotelOption, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    state_obj: object,
+) -> tuple[FlightOption, HotelOption, list[FlightOption], list[HotelOption], list[ActivityOption]]:
     """Lookup exact flight, hotel, and activity records from state or deterministic catalog."""
-    flights = (state or {}).get("flight_candidates")
-    if not flights:
-        flights = search_flights(
-            origin=trip_req["origin"],
-            destination=trip_req["destination"],
-            start_date=trip_req["start_date"],
-            end_date=trip_req["end_date"],
-            travelers=trip_req["travelers"],
-            comfort_tier=trip_req.get("comfort_tier", "standard"),
-        )["flights"]
-
-    hotels = (state or {}).get("hotel_candidates")
-    if not hotels:
-        hotels = search_hotels(
-            destination=trip_req["destination"],
-            start_date=trip_req["start_date"],
-            end_date=trip_req["end_date"],
-            travelers=trip_req["travelers"],
-            comfort_tier=trip_req.get("comfort_tier", "standard"),
-        )["hotels"]
-
-    activities = (state or {}).get("activity_candidates")
-    if not activities:
-        activities = search_activities(
-            destination=trip_req["destination"],
-            travelers=trip_req["travelers"],
-            interests=trip_req.get("interests"),
-        )["activities"]
-
-    matched_flight = next((f for f in flights if f["flight_id"] == flight_id), None)
-    if matched_flight is None:
-        matched_flight = min(flights, key=lambda f: f["total_group_price_usd"])
-
-    matched_hotel = next((h for h in hotels if h["hotel_id"] == hotel_id), None)
-    if matched_hotel is None:
-        matched_hotel = min(hotels, key=lambda h: h["total_stay_with_tax_usd"])
-
-    return (
-        FlightOption(**matched_flight),
-        HotelOption(**matched_hotel),
-        flights,
-        hotels,
-        activities,
+    raw_state = (
+        dict(state_obj.to_dict())  # type: ignore[attr-defined]
+        if hasattr(state_obj, "to_dict")
+        else (dict(state_obj) if isinstance(state_obj, dict) else {})
     )
+
+    raw_flights = raw_state.get("flight_candidates")
+    flights = (
+        [FlightOption.model_validate(f) for f in raw_flights]
+        if raw_flights
+        else search_flights(
+            origin=trip_req.origin,
+            destination=trip_req.destination,
+            start_date=trip_req.start_date.isoformat(),
+            end_date=trip_req.end_date.isoformat(),
+            travelers=trip_req.travelers,
+            comfort_tier=trip_req.comfort_tier,
+        ).flights
+    )
+
+    raw_hotels = raw_state.get("hotel_candidates")
+    hotels = (
+        [HotelOption.model_validate(h) for h in raw_hotels]
+        if raw_hotels
+        else search_hotels(
+            destination=trip_req.destination,
+            start_date=trip_req.start_date.isoformat(),
+            end_date=trip_req.end_date.isoformat(),
+            travelers=trip_req.travelers,
+            comfort_tier=trip_req.comfort_tier,
+        ).hotels
+    )
+
+    raw_acts = raw_state.get("activity_candidates")
+    activities = (
+        [ActivityOption.model_validate(a) for a in raw_acts]
+        if raw_acts
+        else search_activities(
+            destination=trip_req.destination,
+            travelers=trip_req.travelers,
+            interests=trip_req.interests,
+        ).activities
+    )
+
+    matched_flight = next((f for f in flights if f.flight_id == flight_id), None)
+    if matched_flight is None:
+        matched_flight = min(flights, key=lambda f: f.total_group_price_usd)
+
+    matched_hotel = next((h for h in hotels if h.hotel_id == hotel_id), None)
+    if matched_hotel is None:
+        matched_hotel = min(hotels, key=lambda h: h.total_stay_with_tax_usd)
+
+    return matched_flight, matched_hotel, flights, hotels, activities
 
 
 def audit_itinerary_budget(
     flight_id: str,
     hotel_id: str,
-    daily_activities: list[dict[str, Any]],
-    meals_tier: str = "standard",
+    daily_activities: list[DayActivitySelection],
+    meals_tier: ComfortTier = "standard",
     origin: str | None = None,
     destination: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
     travelers: int | None = None,
     total_budget_usd: float | None = None,
-    comfort_tier: str | None = None,
+    comfort_tier: ComfortTier | None = None,
     highlights: list[str] | None = None,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> BudgetAuditResult:
     """Deterministically verify that a proposed trip plan fits the total budget and daily schedule limits.
 
     Looks up exact catalog pricing for `flight_id`, `hotel_id`, daily meals/transit,
@@ -101,8 +112,7 @@ def audit_itinerary_budget(
     Args:
         flight_id: Selected flight_id from search_flights.
         hotel_id: Selected hotel_id from search_hotels.
-        daily_activities: List of day objects, each shaped like
-            {"day_number": 1, "theme": "Arrival & Old Town", "activity_ids": ["lis-a1"], "notes": "..."}.
+        daily_activities: List of DayActivitySelection models covering days 1..nights.
         meals_tier: Daily meal/local-transit budget tier ("budget", "standard", or "luxury").
         origin: Origin city/code (optional if trip_request already in session state).
         destination: Destination city (optional if trip_request already in session state).
@@ -113,29 +123,37 @@ def audit_itinerary_budget(
         comfort_tier: Comfort tier (optional if in session state).
         highlights: Optional 2-4 bullet highlights summarizing the trip.
     """
-    state_dict = dict(tool_context.state.to_dict()) if (tool_context and hasattr(tool_context.state, "to_dict")) else (dict(tool_context.state) if tool_context is not None else {})
-    saved_req = state_dict.get("trip_request") or {}
+    state_obj = tool_context.state if tool_context is not None else {}
+    saved_req = (
+        state_obj.get("trip_request")  # type: ignore[union-attr]
+        if hasattr(state_obj, "get")
+        else {}
+    ) or {}
 
-    req_data = {
-        "origin": origin or saved_req.get("origin") or "SFO",
-        "destination": destination or saved_req.get("destination") or "Lisbon",
-        "start_date": start_date or saved_req.get("start_date") or "2027-05-10",
-        "end_date": end_date or saved_req.get("end_date") or "2027-05-16",
-        "travelers": int(travelers if travelers is not None else saved_req.get("travelers", 2)),
-        "total_budget_usd": float(
+    trip_req_model = TripRequest(
+        origin=origin or saved_req.get("origin") or "SFO",
+        destination=destination or saved_req.get("destination") or "Lisbon",
+        start_date=start_date or saved_req.get("start_date") or "2027-05-10",  # type: ignore[arg-type]
+        end_date=end_date or saved_req.get("end_date") or "2027-05-16",  # type: ignore[arg-type]
+        travelers=int(travelers if travelers is not None else saved_req.get("travelers", 2)),
+        total_budget_usd=float(
             total_budget_usd if total_budget_usd is not None else saved_req.get("total_budget_usd", 4000.0)
         ),
-        "comfort_tier": comfort_tier or saved_req.get("comfort_tier") or "standard",
-        "interests": saved_req.get("interests") or ["culture", "food"],
-    }
-    trip_req_model = TripRequest(**req_data)
+        comfort_tier=comfort_tier or saved_req.get("comfort_tier") or "standard",
+        interests=saved_req.get("interests") or ["culture", "food"],
+    )
     nights = trip_req_model.nights
 
-    flight_opt, hotel_opt, all_flights, all_hotels, all_activities = _resolve_flight_and_hotel(
-        trip_req_model.model_dump(mode="json"), flight_id, hotel_id, state_dict
+    validated_days = [
+        d if isinstance(d, DayActivitySelection) else DayActivitySelection.model_validate(d)
+        for d in daily_activities
+    ]
+
+    flight_opt, hotel_opt, all_flights, all_hotels, all_activities = _resolve_candidates(
+        trip_req_model, flight_id, hotel_id, state_obj
     )
-    act_by_id = {a["activity_id"]: a for a in all_activities}
-    act_by_title = {a["title"].lower(): a for a in all_activities}
+    act_by_id = {a.activity_id: a for a in all_activities}
+    act_by_title = {a.title.lower(): a for a in all_activities}
 
     dest_profile = resolve_destination(trip_req_model.destination)
     m_tier: ComfortTier = (
@@ -149,90 +167,56 @@ def audit_itinerary_budget(
     issues: list[str] = []
     structured_days: list[DayItinerary] = []
     total_activities_usd = 0.0
-    slots = ("morning", "afternoon", "evening")
+    slots: tuple[ScheduledActivity.__annotations__["time_slot"], ...] = (  # type: ignore[valid-type]
+        "morning",
+        "afternoon",
+        "evening",
+    )
 
-    by_day_num = {int(d.get("day_number", idx + 1)): d for idx, d in enumerate(daily_activities)}
-    if len(daily_activities) < nights:
+    by_day_num = {d.day_number: d for d in validated_days}
+    if len(validated_days) < nights:
         issues.append(
-            f"Itinerary includes {len(daily_activities)} day(s), expected {nights} days to cover the stay."
+            f"Itinerary includes {len(validated_days)} day(s), expected {nights} days to cover the stay."
         )
 
     for day_idx in range(1, nights + 1):
-        raw_day = by_day_num.get(day_idx, {"day_number": day_idx, "theme": f"Day {day_idx} Exploration"})
+        day_sel = by_day_num.get(
+            day_idx,
+            DayActivitySelection(day_number=day_idx, theme=f"Day {day_idx} in {dest_profile.city}"),
+        )
         day_date = (trip_req_model.start_date + timedelta(days=day_idx - 1)).isoformat()
-        theme = str(raw_day.get("theme") or f"Day {day_idx} in {dest_profile.city}")
-
-        act_refs: list[Any] = raw_day.get("activity_ids") or raw_day.get("activities") or []
         sched_items: list[ScheduledActivity] = []
         day_hours = 0.0
         day_act_cost = 0.0
 
-        for s_idx, ref in enumerate(act_refs[:3]):
+        for s_idx, ref in enumerate(day_sel.activity_ids[:3]):
             slot = slots[min(s_idx, 2)]
-            if isinstance(ref, str):
-                catalog_act = act_by_id.get(ref) or act_by_title.get(ref.lower())
-                if catalog_act:
-                    dur = float(catalog_act["duration_hours"])
-                    cost = float(catalog_act["total_group_price_usd"])
-                    sched_items.append(
-                        ScheduledActivity(
-                            time_slot=slot,
-                            title=catalog_act["title"],
-                            category=catalog_act["category"],
-                            duration_hours=dur,
-                            group_cost_usd=cost,
-                            notes=catalog_act["highlights"],
-                        )
-                    )
-                    day_hours += dur
-                    day_act_cost += cost
-                else:
-                    sched_items.append(
-                        ScheduledActivity(
-                            time_slot=slot,
-                            title=ref,
-                            category="exploration",
-                            duration_hours=2.0,
-                            group_cost_usd=0.0,
-                            notes="Self-guided neighborhood walk",
-                        )
-                    )
-                    day_hours += 2.0
-            elif isinstance(ref, dict):
-                aid = str(ref.get("activity_id") or "")
-                title = str(ref.get("title") or aid or "Local Exploration")
-                catalog_act = act_by_id.get(aid) or act_by_title.get(title.lower())
-                dur = float(
-                    catalog_act["duration_hours"]
-                    if catalog_act
-                    else ref.get("duration_hours", 2.5)
-                )
-                cost = float(
-                    catalog_act["total_group_price_usd"]
-                    if catalog_act
-                    else ref.get("group_cost_usd", 0.0)
-                )
-                slot_val = ref.get("time_slot")
-                chosen_slot = slot_val if slot_val in slots else slot
+            catalog_act = act_by_id.get(ref) or act_by_title.get(ref.lower())
+            if catalog_act:
                 sched_items.append(
                     ScheduledActivity(
-                        time_slot=chosen_slot,
-                        title=catalog_act["title"] if catalog_act else title,
-                        category=str(
-                            catalog_act["category"]
-                            if catalog_act
-                            else ref.get("category", "culture")
-                        ),
-                        duration_hours=dur,
-                        group_cost_usd=round(cost, 2),
-                        notes=str(
-                            ref.get("notes")
-                            or (catalog_act["highlights"] if catalog_act else "")
-                        ),
+                        time_slot=slot,  # type: ignore[arg-type]
+                        title=catalog_act.title,
+                        category=catalog_act.category,
+                        duration_hours=catalog_act.duration_hours,
+                        group_cost_usd=catalog_act.total_group_price_usd,
+                        notes=catalog_act.highlights,
                     )
                 )
-                day_hours += dur
-                day_act_cost += cost
+                day_hours += catalog_act.duration_hours
+                day_act_cost += catalog_act.total_group_price_usd
+            else:
+                sched_items.append(
+                    ScheduledActivity(
+                        time_slot=slot,  # type: ignore[arg-type]
+                        title=ref,
+                        category="exploration",
+                        duration_hours=2.0,
+                        group_cost_usd=0.0,
+                        notes=day_sel.notes or "Self-guided neighborhood walk",
+                    )
+                )
+                day_hours += 2.0
 
         if day_hours > MAX_DAILY_ACTIVITY_HOURS:
             issues.append(
@@ -244,7 +228,7 @@ def audit_itinerary_budget(
             DayItinerary(
                 day_number=day_idx,
                 date_str=day_date,
-                theme=theme,
+                theme=day_sel.theme,
                 activities=sched_items,
                 meals_and_transit_usd=daily_meals_group,
                 day_total_usd=round(daily_meals_group + day_act_cost, 2),
@@ -263,18 +247,18 @@ def audit_itinerary_budget(
     overrun = round(max(0.0, total_estimated - trip_req_model.total_budget_usd), 2)
 
     if not within_budget:
-        cheapest_flight = min(all_flights, key=lambda f: f["total_group_price_usd"])
-        cheapest_hotel = min(all_hotels, key=lambda h: h["total_stay_with_tax_usd"])
+        cheapest_flight = min(all_flights, key=lambda f: f.total_group_price_usd)
+        cheapest_hotel = min(all_hotels, key=lambda h: h.total_stay_with_tax_usd)
         swap_hints: list[str] = []
-        if cheapest_flight["total_group_price_usd"] < flight_opt.total_group_price_usd:
-            diff = flight_opt.total_group_price_usd - cheapest_flight["total_group_price_usd"]
+        if cheapest_flight.total_group_price_usd < flight_opt.total_group_price_usd:
+            diff = flight_opt.total_group_price_usd - cheapest_flight.total_group_price_usd
             swap_hints.append(
-                f"switch flight to '{cheapest_flight['flight_id']}' to save ${diff:,.2f}"
+                f"switch flight to '{cheapest_flight.flight_id}' to save ${diff:,.2f}"
             )
-        if cheapest_hotel["total_stay_with_tax_usd"] < hotel_opt.total_stay_with_tax_usd:
-            diff = hotel_opt.total_stay_with_tax_usd - cheapest_hotel["total_stay_with_tax_usd"]
+        if cheapest_hotel.total_stay_with_tax_usd < hotel_opt.total_stay_with_tax_usd:
+            diff = hotel_opt.total_stay_with_tax_usd - cheapest_hotel.total_stay_with_tax_usd
             swap_hints.append(
-                f"switch hotel to '{cheapest_hotel['hotel_id']}' ({cheapest_hotel['name']}) to save ${diff:,.2f}"
+                f"switch hotel to '{cheapest_hotel.hotel_id}' ({cheapest_hotel.name}) to save ${diff:,.2f}"
             )
         if m_tier != "budget":
             b_meals = round(
@@ -329,11 +313,10 @@ def audit_itinerary_budget(
         ],
     )
 
-    audit_dict = audit.model_dump(mode="json")
     if tool_context is not None:
-        tool_context.state["budget_audit"] = audit_dict
+        tool_context.state["budget_audit"] = audit.model_dump(mode="json")
         tool_context.state["draft_plan"] = draft_plan.model_dump(mode="json")
-    return audit_dict
+    return audit
 
 
 def format_plan_markdown(plan: VerifiedTripPlan) -> str:
@@ -376,7 +359,7 @@ def format_plan_markdown(plan: VerifiedTripPlan) -> str:
 async def approve_itinerary(
     final_summary_note: str = "",
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> ItineraryApprovalResponse:
     """Finalize and approve the audited itinerary, save a Markdown artifact, and exit the planning loop.
 
     Only succeeds if the most recent `audit_itinerary_budget` call returned `approved == True`.
@@ -385,23 +368,26 @@ async def approve_itinerary(
         final_summary_note: Concise summary note for the approved plan.
     """
     if tool_context is None:
-        return {"approved": False, "error": "ToolContext is required to approve itinerary."}
+        return ItineraryApprovalResponse(
+            approved=False,
+            error="ToolContext is required to approve itinerary.",
+        )
 
     audit = tool_context.state.get("budget_audit")
     draft = tool_context.state.get("draft_plan")
     if not audit or not draft:
-        return {
-            "approved": False,
-            "error": "Must call audit_itinerary_budget before calling approve_itinerary.",
-        }
+        return ItineraryApprovalResponse(
+            approved=False,
+            error="Must call audit_itinerary_budget before calling approve_itinerary.",
+        )
     if not audit.get("approved"):
-        return {
-            "approved": False,
-            "error": "Cannot approve itinerary while budget or schedule issues remain.",
-            "issues": audit.get("issues", []),
-        }
+        return ItineraryApprovalResponse(
+            approved=False,
+            error="Cannot approve itinerary while budget or schedule issues remain.",
+            issues=list(audit.get("issues", [])),
+        )
 
-    plan_model = VerifiedTripPlan(**draft)
+    plan_model = VerifiedTripPlan.model_validate(draft)
     dest_slug = resolve_destination(plan_model.trip_request.destination).slug
     filename = f"itinerary_{dest_slug}.md"
     plan_model.artifact_filename = filename
@@ -415,7 +401,6 @@ async def approve_itinerary(
             artifact=types.Part.from_bytes(data=md_bytes, mime_type="text/markdown"),
         )
     except ValueError:
-        # ArtifactService might not be configured in bare unit-test contexts; state still saves.
         pass
 
     verified_dict = plan_model.model_dump(mode="json")
@@ -423,9 +408,9 @@ async def approve_itinerary(
     tool_context.state["plan_markdown"] = md_bytes.decode("utf-8")
     tool_context.actions.escalate = True
 
-    return {
-        "approved": True,
-        "artifact_filename": filename,
-        "total_estimated_usd": plan_model.cost_summary.total_estimated_usd,
-        "remaining_budget_usd": plan_model.cost_summary.remaining_budget_usd,
-    }
+    return ItineraryApprovalResponse(
+        approved=True,
+        artifact_filename=filename,
+        total_estimated_usd=plan_model.cost_summary.total_estimated_usd,
+        remaining_budget_usd=plan_model.cost_summary.remaining_budget_usd,
+    )

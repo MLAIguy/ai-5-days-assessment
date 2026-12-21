@@ -1,4 +1,4 @@
-"""Environment configuration for VoyageGate."""
+"""Environment configuration and tiered model settings for VoyageGate."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Load .env from project root if present
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(_PROJECT_ROOT / ".env")
 
@@ -18,6 +17,12 @@ class Settings:
     """Runtime settings loaded from environment variables."""
 
     app_name: str = "voyage_gate"
+    # Complexity-tiered Gemini models (all verified on Vertex AI global endpoint)
+    fast_model: str = os.getenv("VOYAGE_FAST_MODEL", "gemini-3-flash-preview")
+    standard_model: str = os.getenv(
+        "VOYAGE_STANDARD_MODEL", os.getenv("VOYAGE_MODEL", "gemini-4-hydrogen")
+    )
+    reasoning_model: str = os.getenv("VOYAGE_REASONING_MODEL", "gemini-3.1-pro-preview")
     model_name: str = os.getenv("VOYAGE_MODEL", "gemini-4-hydrogen")
     port: int = int(os.getenv("PORT", "8080"))
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
@@ -49,6 +54,7 @@ def detect_adc_project() -> str | None:
             return env_proj
     try:
         import configparser
+
         import google.auth
 
         creds, project_id = google.auth.default()
@@ -71,10 +77,7 @@ def detect_adc_project() -> str | None:
 
 
 def ensure_genai_env_configured() -> str:
-    """Auto-configure Vertex AI env vars if ADC is present and no API key is set.
-
-    Returns auth mode: 'api_key', 'vertex_ai', or 'offline_fallback'.
-    """
+    """Auto-configure Vertex AI env vars if ADC is present and no API key is set."""
     for key_var in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
         val = os.getenv(key_var, "").strip()
         if val and val not in ("your-gemini-api-key-here", "your-api-key-here"):
@@ -93,8 +96,12 @@ def ensure_genai_env_configured() -> str:
 
 def get_settings() -> Settings:
     """Load current runtime settings."""
+    std = os.getenv("VOYAGE_STANDARD_MODEL", os.getenv("VOYAGE_MODEL", "gemini-4-hydrogen"))
     return Settings(
-        model_name=os.getenv("VOYAGE_MODEL", "gemini-4-hydrogen"),
+        fast_model=os.getenv("VOYAGE_FAST_MODEL", "gemini-3-flash-preview"),
+        standard_model=std,
+        reasoning_model=os.getenv("VOYAGE_REASONING_MODEL", "gemini-3.1-pro-preview"),
+        model_name=std,
         port=int(os.getenv("PORT", "8080")),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         otel_service_name=os.getenv("OTEL_SERVICE_NAME", "voyage-gate-agent"),

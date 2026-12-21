@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import Any
 
 from google.adk.tools import ToolContext
 
 from voyage_gate.schemas import (
+    AlternativesResponse,
     ComfortTier,
     CostFloorBreakdown,
     FeasibilityAlternative,
     FeasibilityReport,
+    SeasonalityResponse,
+    TripPatchSpec,
 )
 from voyage_gate.tools.catalog import (
     HOTEL_TAX_RATE,
+    DestinationProfile,
     compute_base_economy_roundtrip_usd,
     compute_rooms_required,
     estimate_route_metrics,
@@ -58,12 +61,14 @@ def _compute_floor_for_trip(
     min_meals_transit = round(min_daily_pp * travelers * nights, 2)
     hard_floor = round(min_flights + min_hotel + min_meals_transit, 2)
 
-    # Also compute realistic floor at the user's requested comfort tier
     tier_flight_pp = round(econ_rt * CABIN_MULTIPLIER_BY_TIER.get(comfort_tier, 1.05), 2)
     tier_hotels = [h for h in dest.hotels if h.tier == comfort_tier] or list(dest.hotels)
     tier_nightly = round(min(h.base_nightly_usd for h in tier_hotels) * season_mult, 2)
     tier_hotel = round(tier_nightly * rooms * nights * (1.0 + HOTEL_TAX_RATE), 2)
-    tier_meals = round(dest.daily_meals_transit_usd.get(comfort_tier, min_daily_pp) * travelers * nights, 2)
+    tier_meals = round(
+        dest.daily_meals_transit_usd.get(comfort_tier, min_daily_pp) * travelers * nights,
+        2,
+    )
     tier_floor = round(tier_flight_pp * travelers + tier_hotel + tier_meals, 2)
 
     breakdown = CostFloorBreakdown(
@@ -79,7 +84,7 @@ def _compute_floor_for_trip(
 def check_destination_seasonality(
     destination: str,
     start_date: str,
-) -> dict[str, Any]:
+) -> SeasonalityResponse:
     """Check seasonal pricing tier, typical weather, and advisories for a destination and date.
 
     Args:
@@ -89,16 +94,19 @@ def check_destination_seasonality(
     profile = resolve_destination(destination)
     start_d = date.fromisoformat(start_date)
     season_label, multiplier, advisory = get_season_info(profile, start_d)
-    return {
-        "destination": profile.city,
-        "country": profile.country,
-        "month": start_d.month,
-        "season_label": season_label,
-        "price_multiplier": multiplier,
-        "weather_summary": profile.weather_summary.get(season_label, ""),
-        "seasonal_advisory": advisory,
-        "off_peak_months": list(profile.off_peak_months),
-    }
+    normalized_season = (
+        season_label if season_label in ("peak", "shoulder", "off_peak") else "shoulder"
+    )
+    return SeasonalityResponse(
+        destination=profile.city,
+        country=profile.country,
+        month=start_d.month,
+        season_label=normalized_season,  # type: ignore[arg-type]
+        price_multiplier=multiplier,
+        weather_summary=profile.weather_summary.get(season_label, ""),
+        seasonal_advisory=advisory,
+        off_peak_months=list(profile.off_peak_months),
+    )
 
 
 def find_feasible_alternatives(
@@ -108,9 +116,9 @@ def find_feasible_alternatives(
     end_date: str,
     travelers: int,
     total_budget_usd: float,
-    comfort_tier: str = "standard",
+    comfort_tier: ComfortTier = "standard",
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> AlternativesResponse:
     """Compute concrete, pre-verified ways to make an infeasible trip feasible.
 
     Evaluates:
@@ -135,7 +143,7 @@ def find_feasible_alternatives(
     nights = max(1, (end_d - start_d).days)
     dest_profile = resolve_destination(destination)
 
-    floor, tier_floor, _, min_nights, season_label, _ = _compute_floor_for_trip(
+    floor, tier_floor, _, min_nights, _, _ = _compute_floor_for_trip(
         origin, destination, start_d, max(nights, 1), travelers, tier
     )
     effective_nights = max(nights, min_nights)
@@ -148,12 +156,8 @@ def find_feasible_alternatives(
 
     alternatives: list[FeasibilityAlternative] = []
 
-    # Alternative 1: Realistic budget adjustment (with 10% activity headroom)
     rec_budget = float(round(max(floor_adj.total_floor_usd * 1.12, tier_floor_adj * 1.08), -1))
     new_end_for_min = (start_d + timedelta(days=effective_nights)).isoformat()
-    patch_budget: dict[str, Any] = {"total_budget_usd": rec_budget}
-    if effective_nights > nights:
-        patch_budget["end_date"] = new_end_for_min
     alternatives.append(
         FeasibilityAlternative(
             label=f"Set budget to ${rec_budget:,.0f} for {dest_profile.city}",
@@ -163,11 +167,13 @@ def find_feasible_alternatives(
                 f"at {tier} comfort including flights, rooms, meals, and activities."
             ),
             estimated_total_usd=rec_budget,
-            patch=patch_budget,
+            patch=TripPatchSpec(
+                total_budget_usd=rec_budget,
+                end_date=new_end_for_min if effective_nights > nights else None,
+            ),
         )
     )
 
-    # Alternative 2: Off-peak or shorter stay + budget tier on the SAME destination
     off_month = dest_profile.off_peak_months[0] if dest_profile.off_peak_months else 2
     off_year = start_d.year if off_month >= start_d.month else start_d.year + 1
     off_start = date(off_year, off_month, min(start_d.day, 25))
@@ -190,30 +196,31 @@ def find_feasible_alternatives(
                     f"in budget comfort lowers minimum cost to ${off_floor.total_floor_usd:,.0f}."
                 ),
                 estimated_total_usd=off_est,
-                patch={
-                    "start_date": off_start.isoformat(),
-                    "end_date": off_end.isoformat(),
-                    "comfort_tier": "budget",
-                    "total_budget_usd": max(total_budget_usd, round(off_est + 50, -1)),
-                },
+                patch=TripPatchSpec(
+                    start_date=off_start.isoformat(),
+                    end_date=off_end.isoformat(),
+                    comfort_tier="budget",
+                    total_budget_usd=max(total_budget_usd, round(off_est + 50, -1)),
+                ),
             )
         )
 
-    # Alternative 3+: Find curated destinations that DO fit the user's exact budget!
     fitting_candidates: list[tuple[float, DestinationProfile, int]] = []
     origin_hub = resolve_origin(origin)
     for cand in list_curated_destinations():
         if cand.slug == dest_profile.slug or cand.airport_code == origin_hub.code:
             continue
-        _, cand_transit, cand_min_nights = estimate_route_metrics(origin_hub, cand)
-        cand_nights = nights if nights >= cand_min_nights else cand_min_nights
-        if cand_nights != nights and nights < cand_min_nights:
+        _, _, cand_min_nights = estimate_route_metrics(origin_hub, cand)
+        if nights < cand_min_nights:
             continue
         cand_floor, cand_tier_floor, *_ = _compute_floor_for_trip(
             origin, cand.city, start_d, nights, travelers, tier
         )
         if cand_floor.total_floor_usd * 1.05 <= total_budget_usd:
-            est = min(total_budget_usd * 0.94, max(cand_floor.total_floor_usd * 1.12, cand_tier_floor))
+            est = min(
+                total_budget_usd * 0.94,
+                max(cand_floor.total_floor_usd * 1.12, cand_tier_floor),
+            )
             fitting_candidates.append((round(est, 2), cand, nights))
 
     fitting_candidates.sort(key=lambda item: abs(total_budget_usd * 0.82 - item[0]))
@@ -227,14 +234,16 @@ def find_feasible_alternatives(
                     f"{cand_nights} nights within your ${total_budget_usd:,.0f} budget."
                 ),
                 estimated_total_usd=est_cost,
-                patch={"destination": cand.city},
+                patch=TripPatchSpec(destination=cand.city),
             )
         )
 
-    serialized = [alt.model_dump() for alt in alternatives]
+    response = AlternativesResponse(alternatives=alternatives, count=len(alternatives))
     if tool_context is not None:
-        tool_context.state["feasible_alternatives"] = serialized
-    return {"alternatives": serialized, "count": len(serialized)}
+        tool_context.state["feasible_alternatives"] = [
+            alt.model_dump(mode="json", exclude_none=True) for alt in alternatives
+        ]
+    return response
 
 
 def evaluate_trip_feasibility(
@@ -244,10 +253,10 @@ def evaluate_trip_feasibility(
     end_date: str,
     travelers: int,
     total_budget_usd: float,
-    comfort_tier: str = "standard",
+    comfort_tier: ComfortTier = "standard",
     interests: list[str] | None = None,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> FeasibilityReport:
     """Evaluate whether a requested trip is realistically feasible across budget, transit, and dates.
 
     Computes deterministic minimum costs for round-trip flights, multi-room lodging
@@ -332,7 +341,7 @@ def evaluate_trip_feasibility(
             comfort_tier=tier,
             tool_context=None,
         )
-        alternatives_list = [FeasibilityAlternative(**a) for a in alt_res["alternatives"]]
+        alternatives_list = list(alt_res.alternatives)
 
     report = FeasibilityReport(
         feasible=feasible,
@@ -351,7 +360,6 @@ def evaluate_trip_feasibility(
         warnings=warnings,
         alternatives=alternatives_list,
     )
-    payload = report.model_dump()
 
     if tool_context is not None:
         dest_profile = resolve_destination(destination)
@@ -366,6 +374,8 @@ def evaluate_trip_feasibility(
             "comfort_tier": tier,
             "interests": interests or ["culture", "food"],
         }
-        tool_context.state["feasibility_report"] = payload
+        tool_context.state["feasibility_report"] = report.model_dump(
+            mode="json", exclude_none=True
+        )
 
-    return payload
+    return report

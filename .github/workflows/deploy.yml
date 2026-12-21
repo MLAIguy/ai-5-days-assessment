@@ -1,29 +1,26 @@
-name: Deploy to Google Cloud
+name: Deploy Two-Tier Stack to Google Cloud
 
 on:
   workflow_dispatch:
     inputs:
-      deployment_target:
-        description: "Target runtime (agent_runtime or cloud_run)"
-        required: true
-        default: "agent_runtime"
-        type: choice
-        options:
-          - agent_runtime
-          - cloud_run
       region:
         description: "GCP deployment region"
         required: true
         default: "us-central1"
         type: string
+      deploy_frontend:
+        description: "Also deploy Tier 2 Web Dashboard to Cloud Run"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
   id-token: write
 
 jobs:
-  deploy:
-    name: Pre-Deploy Model Gate & Deploy via agents-cli
+  deploy-two-tier:
+    name: Deploy Tier 1 (Agent Runtime) & Tier 2 (Cloud Run UI)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -46,7 +43,7 @@ jobs:
       - name: Sync project dependencies
         run: uv sync --frozen --extra dev --extra deploy
 
-      - name: Run pre-deploy live Gemini model availability smoke test
+      - name: Run pre-deploy live Gemini model availability gate
         env:
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
           GOOGLE_CLOUD_LOCATION: global
@@ -54,12 +51,27 @@ jobs:
           GOOGLE_GENAI_USE_ENTERPRISE: "true"
         run: uv run pytest -m integration -v
 
-      - name: Deploy with agents-cli
+      - name: Deploy Tier 1 Agent Backend to Vertex AI Agent Runtime
+        id: backend
         env:
           DO_NOT_TRACK: "1"
         run: |
           uv run agents-cli deploy \
-            --deployment-target "${{ inputs.deployment_target }}" \
+            --deployment-target agent_runtime \
             --project "${{ secrets.GCP_PROJECT_ID }}" \
             --region "${{ inputs.region }}" \
             --no-confirm-project
+          RUNTIME_ID=$(jq -r .remote_agent_runtime_id deployment_metadata.json)
+          echo "runtime_id=${RUNTIME_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Tier 2 Web Dashboard to Cloud Run
+        if: ${{ inputs.deploy_frontend }}
+        run: |
+          gcloud run deploy voyage-gate-ui \
+            --source . \
+            --dockerfile frontend/Dockerfile \
+            --project "${{ secrets.GCP_PROJECT_ID }}" \
+            --region "${{ inputs.region }}" \
+            --set-env-vars "GOOGLE_CLOUD_PROJECT=${{ secrets.GCP_PROJECT_ID }},GOOGLE_CLOUD_REGION=${{ inputs.region }},AGENT_RUNTIME_ID=${{ steps.backend.outputs.runtime_id }}" \
+            --memory 512Mi \
+            --quiet

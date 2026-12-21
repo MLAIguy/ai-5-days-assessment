@@ -1,4 +1,4 @@
-"""Stage 1: Feasibility Evaluator Agent and Infeasible Recovery Advisor Agent."""
+"""Stage 1: Feasibility Evaluator (Standard Tier) and Infeasible Recovery Advisor (Reasoning Tier)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ from google.adk.agents import LlmAgent
 from google.adk.models.base_llm import BaseLlm
 
 from voyage_gate.callbacks import (
+    after_agent_outcome_callback,
     after_tool_telemetry,
+    before_agent_intent_callback,
     before_model_guardrail,
     before_tool_guardrail,
 )
@@ -24,7 +26,7 @@ Using the normalized trip parameters from `{normalized_intake?}`:
 3. Briefly state in 1-2 sentences whether `feasible` is True or False, citing the exact `total_floor_usd` vs `budget_usd` and any seasonal note. Do not generate a full itinerary here.
 """
 
-INFEASIBLE_ADVISOR_INSTRUCTION = """You are the VoyageGate Feasibility Advisor.
+INFEASIBLE_ADVISOR_INSTRUCTION = """You are the VoyageGate Feasibility Advisor (Senior Reasoning Specialist).
 The requested trip did NOT pass Stage 1 feasibility verification.
 
 Review the structured feasibility report in session state (`evaluate_trip_feasibility` results).
@@ -34,13 +36,13 @@ Present a clear, empathetic, numbers-grounded response to the traveler:
 1. **Feasibility Verdict (Not Feasible Yet):** Clearly explain the exact bottleneck:
    - If budget is short: itemize minimum round-trip flights, minimum hotel cost (noting number of rooms required), and minimum daily meals/local transit vs. their target budget, and state the exact dollar shortfall.
    - If trip duration is too short for the flight distance: state the one-way flight hours and recommended minimum nights.
-2. **How to Make This Trip Feasible:** Present the 3 concrete, pre-verified alternatives from the tool (realistic target budget, off-peak/duration adjustment, or alternative destinations that fit their exact budget right now).
+2. **How to Make This Trip Feasible:** Present the concrete, pre-verified alternatives from the tool (realistic target budget, off-peak/duration adjustment, or alternative destinations that fit their exact budget right now).
 3. Invite them to click an adjustment or tell you which option they prefer.
 """
 
 
 def build_feasibility_agent(model: str | BaseLlm) -> LlmAgent:
-    """Create Stage 1 Feasibility Evaluator LlmAgent."""
+    """Create Stage 1 Feasibility Evaluator LlmAgent (`medium` complexity tier)."""
     return LlmAgent(
         name="feasibility_evaluator_agent",
         model=model,
@@ -48,6 +50,8 @@ def build_feasibility_agent(model: str | BaseLlm) -> LlmAgent:
         instruction=FEASIBILITY_INSTRUCTION,
         tools=[evaluate_trip_feasibility, check_destination_seasonality],
         output_key="feasibility_summary",
+        before_agent_callback=before_agent_intent_callback,
+        after_agent_callback=after_agent_outcome_callback,
         before_model_callback=before_model_guardrail,
         before_tool_callback=before_tool_guardrail,
         after_tool_callback=after_tool_telemetry,
@@ -55,14 +59,16 @@ def build_feasibility_agent(model: str | BaseLlm) -> LlmAgent:
 
 
 def build_infeasible_advisor_agent(model: str | BaseLlm) -> LlmAgent:
-    """Create the recovery advisor invoked when a trip fails the Feasibility Gate."""
+    """Create the recovery advisor invoked when a trip fails the Feasibility Gate (`high` reasoning tier)."""
     return LlmAgent(
         name="infeasible_advisor_agent",
         model=model,
-        description="Explains exact feasibility bottlenecks and proposes pre-verified feasible alternatives.",
+        description="Synthesizes multi-constraint trade-offs and proposes pre-verified feasible alternatives.",
         instruction=INFEASIBLE_ADVISOR_INSTRUCTION,
         tools=[find_feasible_alternatives],
         output_key="final_response",
+        before_agent_callback=before_agent_intent_callback,
+        after_agent_callback=after_agent_outcome_callback,
         before_model_callback=before_model_guardrail,
         before_tool_callback=before_tool_guardrail,
         after_tool_callback=after_tool_telemetry,

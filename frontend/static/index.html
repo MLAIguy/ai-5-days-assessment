@@ -12,12 +12,11 @@
       <div class="brand-logo" aria-hidden="true">VG</div>
       <div>
         <h1>VoyageGate</h1>
-        <p class="subtitle">Feasibility-First Multi-Agent Travel Planner · Google ADK</p>
+        <p class="subtitle">Decoupled Web Dashboard · Connected to Google ADK Agent Runtime</p>
       </div>
     </div>
     <div class="topbar-actions">
-      <span id="engine-badge" class="status-pill status-loading">Checking engine…</span>
-      <a href="/dev-ui" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">ADK Dev UI ↗</a>
+      <span id="engine-badge" class="status-pill status-loading">Checking backend…</span>
       <button id="new-session-btn" type="button" class="btn btn-outline btn-sm">New Session</button>
     </div>
   </header>
@@ -125,9 +124,10 @@
     <section class="panel panel-canvas" aria-label="Evaluation and Itinerary Results">
       <div id="empty-state" class="empty-state">
         <div class="empty-icon">🧭</div>
-        <h2>Two-Stage Verified Travel Planning</h2>
+        <h2>Two-Tier Verified Travel Planning</h2>
         <p>
-          Submit your trip specs on the left (or pick a 1-click demo preset) to run the multi-agent ADK pipeline:
+          This lightweight Cloud Run UI tier streams requests over HTTP/SSE to the decoupled
+          <strong>VoyageGate ADK Agent Runtime</strong> backend:
         </p>
         <div class="pipeline-preview">
           <div class="pipe-step">
@@ -149,24 +149,18 @@
 
       <div id="loading-state" class="loading-state hidden">
         <div class="spinner"></div>
-        <h3 id="loading-title">Running Multi-Agent Feasibility &amp; Planning Pipeline…</h3>
+        <h3 id="loading-title">Streaming from Agent Runtime…</h3>
         <p id="loading-step" class="muted">Intake → Feasibility Gate → Parallel Market Scouts → Budget Audit Loop</p>
       </div>
 
       <div id="guardrail-banner" class="alert alert-danger hidden"></div>
 
       <div id="results-container" class="results-stack hidden">
-        <!-- Stage 1 Feasibility Card -->
         <div id="feasibility-card" class="card"></div>
-
-        <!-- Stage 2 Cost Breakdown & Selected Travel -->
         <div id="cost-card" class="card hidden"></div>
         <div id="bookings-grid" class="bookings-grid hidden"></div>
-
-        <!-- Day-by-Day Itinerary -->
         <div id="itinerary-card" class="card hidden"></div>
 
-        <!-- Agent Narrative -->
         <div id="narrative-card" class="card">
           <div class="card-header-row">
             <h3>Agent Summary</h3>
@@ -177,7 +171,7 @@
       </div>
     </section>
 
-    <!-- Right Column: Follow-up Chat & Live OpenTelemetry Trace -->
+    <!-- Right Column: Follow-up Chat & Live Trace -->
     <aside class="panel panel-side" aria-label="Chat and Observability">
       <div class="tabs">
         <button type="button" class="tab-btn active" data-tab="chat">Follow-Up Chat</button>
@@ -186,7 +180,6 @@
         </button>
       </div>
 
-      <!-- Tab: Chat -->
       <div id="tab-chat" class="tab-pane active">
         <div id="chat-messages" class="chat-messages">
           <div class="chat-bubble assistant">
@@ -201,14 +194,13 @@
         </form>
       </div>
 
-      <!-- Tab: OpenTelemetry Trace -->
       <div id="tab-trace" class="tab-pane">
         <div class="trace-section">
           <h4>Sub-Agent Pipeline Steps</h4>
           <div id="agent-steps-list" class="trace-list muted">No agent run recorded yet.</div>
         </div>
         <div class="trace-section">
-          <h4>OpenTelemetry Spans</h4>
+          <h4>Streamed Tool &amp; RPC Spans</h4>
           <div id="otel-spans-list" class="trace-list muted">No spans captured yet.</div>
         </div>
       </div>

@@ -4,42 +4,41 @@ variable "project_id" {
 }
 
 variable "region" {
-  description = "Google Cloud region for Cloud Run and Artifact Registry"
+  description = "Google Cloud region for Cloud Run and Vertex AI Agent Runtime"
   type        = string
   default     = "us-central1"
 }
 
-variable "service_name" {
-  description = "Cloud Run service name"
+variable "frontend_service_name" {
+  description = "Cloud Run service name for Tier 2 Web Dashboard"
   type        = string
-  default     = "voyage-gate"
+  default     = "voyage-gate-ui"
 }
 
-variable "container_image" {
-  description = "Container image URI in Artifact Registry"
+variable "frontend_container_image" {
+  description = "Artifact Registry image URI built from frontend/Dockerfile"
   type        = string
 }
 
-variable "model_name" {
-  description = "Gemini model served via Vertex AI"
+variable "agent_runtime_id" {
+  description = "Full Vertex AI Agent Runtime resource name (projects/.../locations/.../reasoningEngines/...)"
   type        = string
-  default     = "gemini-4-hydrogen"
 }
 
 variable "min_instances" {
-  description = "Minimum warm instances"
+  description = "Minimum warm Cloud Run instances"
   type        = number
   default     = 0
 }
 
 variable "max_instances" {
-  description = "Maximum autoscaling instances"
+  description = "Maximum autoscaling Cloud Run instances"
   type        = number
   default     = 10
 }
 
 variable "allow_unauthenticated" {
-  description = "Whether to grant public unauthenticated access to the Web UI"
+  description = "Whether to grant public unauthenticated access to the Cloud Run Web Dashboard"
   type        = bool
   default     = false
 }

@@ -1,4 +1,4 @@
-"""Stage 2A: Parallel Market Scouts (Flights, Hotels, Activities)."""
+"""Stage 2A: Parallel Market Scouts (Low-Complexity High-Throughput Fast Model Tier)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ from google.adk.agents import LlmAgent, ParallelAgent
 from google.adk.models.base_llm import BaseLlm
 
 from voyage_gate.callbacks import (
+    after_agent_outcome_callback,
     after_tool_telemetry,
+    before_agent_intent_callback,
     before_model_guardrail,
     before_tool_guardrail,
 )
@@ -26,6 +28,8 @@ def build_market_scouts_agent(model: str | BaseLlm) -> ParallelAgent:
         ),
         tools=[search_flights],
         output_key="flight_scout_notes",
+        before_agent_callback=before_agent_intent_callback,
+        after_agent_callback=after_agent_outcome_callback,
         before_model_callback=before_model_guardrail,
         before_tool_callback=before_tool_guardrail,
         after_tool_callback=after_tool_telemetry,
@@ -42,6 +46,8 @@ def build_market_scouts_agent(model: str | BaseLlm) -> ParallelAgent:
         ),
         tools=[search_hotels],
         output_key="hotel_scout_notes",
+        before_agent_callback=before_agent_intent_callback,
+        after_agent_callback=after_agent_outcome_callback,
         before_model_callback=before_model_guardrail,
         before_tool_callback=before_tool_guardrail,
         after_tool_callback=after_tool_telemetry,
@@ -57,6 +63,8 @@ def build_market_scouts_agent(model: str | BaseLlm) -> ParallelAgent:
         ),
         tools=[search_activities],
         output_key="activity_scout_notes",
+        before_agent_callback=before_agent_intent_callback,
+        after_agent_callback=after_agent_outcome_callback,
         before_model_callback=before_model_guardrail,
         before_tool_callback=before_tool_guardrail,
         after_tool_callback=after_tool_telemetry,
